@@ -23,6 +23,10 @@
             <h3>發起新的旅行提案</h3>
             <p class="section-subtitle">先提出日期，夥伴達到最低人數後再確認行程</p>
             <div class="form-group">
+                <label for="trip-title">行程標題（選填）</label>
+                <input type="text" id="trip-title" maxlength="100" placeholder="例如：東京賞櫻之旅（留空將自動以目的地 + 出發日期命名）">
+                <label for="trip-destination">目的地（選填）</label>
+                <input type="text" id="trip-destination" maxlength="100" placeholder="例如：東京、京都">
                 <div class="date-fields">
                     <div><label for="start-date">開始日期</label><input type="date" id="start-date"></div>
                     <div><label for="end-date">結束日期</label><input type="date" id="end-date"></div>
@@ -47,6 +51,8 @@
     const API_URL = window.YashYashConfig.API_URL;
     
     async function submitProposal() {
+        const title = document.getElementById('trip-title').value.trim();
+        const destination = document.getElementById('trip-destination').value.trim();
         const startDate = document.getElementById('start-date').value;
         const endDate = document.getElementById('end-date').value;
         const minPpl = document.getElementById('min-ppl').value;
@@ -62,6 +68,8 @@
         }
 
         const payload = {
+            title,
+            destination,
             start: startDate,
             end: endDate,
             min: parseInt(minPpl)

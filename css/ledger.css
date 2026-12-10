@@ -19,11 +19,11 @@ body {
 
 /* --- 結算總覽卡片 --- */
 .summary-card {
-    background: linear-gradient(135deg, var(--accent-color), #7a8a4b);
-    color: white;
+    background: linear-gradient(135deg, var(--brand-strong, #55643a), #4c5a33);
+    color: #FFFFFF;
     padding: 25px 20px;
     border-radius: 16px;
-    box-shadow: 0 10px 25px rgba(138, 154, 91, 0.25);
+    box-shadow: 0 10px 25px rgba(85, 100, 58, 0.25);
     margin-bottom: 25px;
     border: none;
 }
@@ -32,10 +32,15 @@ body {
     margin-top: 0;
     margin-bottom: 15px;
     font-size: 1.3rem;
-    border-bottom: 1px solid rgba(255,255,255,0.25);
+    color: #FFFFFF;
+    border-bottom: 1px solid rgba(255,255,255,0.28);
     padding-bottom: 10px;
     letter-spacing: 0.5px;
     font-weight: 600;
+}
+
+.summary-card h4 {
+    color: #FFFFFF;
 }
 
 #balance-list {
@@ -47,16 +52,14 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    border-bottom: 1px solid rgba(255,255,255,0.15);
+    color: #2B2B2B;
+    border-bottom: 1px solid rgba(43, 43, 43, 0.12);
 }
 
 #balance-list div:last-child {
     border-bottom: none;
     font-weight: 700;
-    font-size: 1.15rem;
-    margin-top: 8px;
-    padding-top: 12px;
-    border-top: 2px solid rgba(255,255,255,0.3);
+    font-size: 1.05rem;
 }
 
 /* --- 支出卡片 --- */
@@ -86,8 +89,8 @@ body {
 
 .category-tag {
     font-size: 0.7rem;
-    background: var(--bg-color);
-    color: var(--moss-dark);
+    background: #ebe8de;
+    color: #2B2B2B;
     padding: 5px 12px;
     border-radius: 20px;
     font-weight: 600;
@@ -107,8 +110,8 @@ body {
 
 .currency-code {
     font-size: 0.75rem;
-    color: var(--clay);
-    font-weight: 500;
+    color: #595959;
+    font-weight: 600;
 }
 
 .expense-footer {
@@ -339,7 +342,7 @@ body {
 .empty-text {
     text-align: center;
     padding: 60px 20px;
-    color: #999;
+    color: #595959;
     font-style: italic;
 }
 

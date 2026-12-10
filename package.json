@@ -2,7 +2,7 @@
   "name": "yashyash",
   "version": "1.0.0",
   "description": "",
-  "main": "app.js",
+  "main": "server.js",
   "scripts": {
     "test": "node --test --test-isolation=none",
     "start": "node server.js"

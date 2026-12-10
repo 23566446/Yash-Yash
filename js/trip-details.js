@@ -610,7 +610,7 @@ function renderMarkers() {
 }
 
 function startNavigation(lat, lng) { 
-    window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`, '_blank'); 
+    window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`, '_blank', 'noopener,noreferrer');
 }
 
 function focusLocation(lat, lng) { 

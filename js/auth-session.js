@@ -37,6 +37,11 @@
         if (!token) return clearAuthAndRedirect();
         const panel = document.getElementById('auth-connection-state');
         if (panel) panel.hidden = true;
+        const slowTimer = typeof setTimeout === 'function'
+            ? setTimeout(() => {
+                if (document?.body?.dataset) document.body.dataset.authStatus = 'waking';
+            }, 2000)
+            : null;
         try {
             const response = await fetch(`${window.YashYashConfig.API_URL}${sessionPath}`, {
                 headers: { Authorization: `Bearer ${token}` }
@@ -54,6 +59,9 @@
             window.dispatchEvent(new CustomEvent('yashyash:session-ready', { detail: user }));
         } catch (error) {
             showConnectionState();
+        } finally {
+            if (slowTimer !== null && typeof clearTimeout === 'function') clearTimeout(slowTimer);
+            if (document?.body?.dataset) delete document.body.dataset.authStatus;
         }
     }
 

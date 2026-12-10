@@ -47,9 +47,122 @@ async function loadMarquee(prefetchedText) {
 }
 
 // ===== 載入公告欄提案 =====
+function createProposalCard(p, todayTaiwan) {
+    const isCreator = p.creatorId
+        ? String(p.creatorId) === String(currentUser._id)
+        : (p.creatorAccount || p.votes?.[0]) === currentUser.account;
+    const votes = Array.isArray(p.votes) ? p.votes : [];
+    const hasVoted = votes.includes(currentUser.account);
+    const progress = Math.min((votes.length / p.min) * 100, 100);
+    const displayStatus = window.YashYashTripOrder.getProposalDisplayStatus(p, todayTaiwan);
+    const isExpired = displayStatus === 'expired';
+    const isPending = displayStatus === 'pending';
+
+    const card = document.createElement('div');
+    card.className = `proposal-card wabi-card${isExpired ? ' proposal-expired' : ''}`;
+
+    const header = document.createElement('div');
+    header.className = 'proposal-card-header';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'proposal-title-wrap';
+    const title = document.createElement('strong');
+    title.className = 'proposal-card-title';
+    title.textContent = (typeof p.title === 'string' && p.title.trim()) ? p.title.trim() : `${p.creator} 發起的旅行`;
+    titleWrap.appendChild(title);
+    if (typeof p.destination === 'string' && p.destination.trim()) {
+        const dest = document.createElement('div');
+        dest.className = 'proposal-destination';
+        dest.textContent = `📍 ${p.destination.trim()}`;
+        titleWrap.appendChild(dest);
+    }
+    header.appendChild(titleWrap);
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'proposal-header-actions';
+    if (isExpired) {
+        const expiredBadge = document.createElement('span');
+        expiredBadge.className = 'status-badge proposal-expired-badge';
+        expiredBadge.textContent = '已過期';
+        headerActions.appendChild(expiredBadge);
+    }
+    if (isCreator) {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'btn-small proposal-header-btn';
+        edit.textContent = '✏️ 編輯';
+        edit.addEventListener('click', () => editProposal(p._id));
+        headerActions.appendChild(edit);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn-small proposal-header-btn proposal-delete-btn';
+        del.setAttribute('aria-label', '刪除提案');
+        del.title = '刪除提案';
+        del.textContent = '🗑️';
+        del.addEventListener('click', () => deleteProposal(p._id));
+        headerActions.appendChild(del);
+    }
+    if (headerActions.childElementCount > 0) header.appendChild(headerActions);
+    card.appendChild(header);
+
+    const date = document.createElement('div');
+    date.style.cssText = 'margin:12px 0;color:#595959;';
+    date.textContent = `📅 ${formatDate(p.start)} ~ ${formatDate(p.end)}`;
+    card.appendChild(date);
+
+    const summary = document.createElement('div');
+    summary.style.cssText = 'background:var(--bg-color);padding:12px;border-radius:8px;margin:12px 0;';
+    const progressText = document.createElement('div');
+    progressText.style.cssText = 'font-weight:bold;color:var(--brand-strong);';
+    progressText.textContent = `參加人數 ${votes.length} / ${p.min}`;
+    const track = document.createElement('div');
+    track.style.cssText = 'background:#ddd;height:8px;border-radius:10px;overflow:hidden;';
+    const bar = document.createElement('div');
+    bar.style.cssText = `background:var(--accent-color);height:100%;width:${progress}%;transition:width .3s;`;
+    track.appendChild(bar);
+    summary.append(progressText, track);
+    card.appendChild(summary);
+
+    if (isPending) {
+        const pending = document.createElement('div');
+        pending.style.cssText = 'background:#fff3cd;padding:10px;border-radius:8px;margin:10px 0;border-left:3px solid var(--clay);';
+        const strong = document.createElement('strong');
+        strong.textContent = '🎉 人數已達標！';
+        const small = document.createElement('small');
+        small.textContent = '等待發起人確認建立正式行程';
+        pending.append(strong, document.createElement('br'), small);
+        card.appendChild(pending);
+    }
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:8px;margin-top:15px;';
+    const voteBtn = document.createElement('button');
+    voteBtn.type = 'button';
+    voteBtn.className = isExpired ? 'btn-small proposal-expired-btn' : 'btn-primary';
+    voteBtn.style.flex = '1';
+    if (isExpired) {
+        voteBtn.textContent = '提案已過期';
+        voteBtn.disabled = true;
+    } else {
+        voteBtn.textContent = hasVoted ? '✓ 已報名' : '✋ 我要參加';
+        voteBtn.disabled = hasVoted;
+        if (!hasVoted) voteBtn.addEventListener('click', () => vote(p._id));
+    }
+    actions.appendChild(voteBtn);
+    card.appendChild(actions);
+    return card;
+}
+
 async function loadProposals(prefetchedProposals) {
     const board = document.getElementById('announcement-board');
-    
+    let expiredContainer = document.getElementById('expired-proposals-container');
+    if (!expiredContainer && board?.parentNode) {
+        expiredContainer = document.createElement('div');
+        expiredContainer.id = 'expired-proposals-container';
+        expiredContainer.className = 'expired-proposals-container';
+        board.insertAdjacentElement('afterend', expiredContainer);
+    }
+
     try {
         let proposals = prefetchedProposals;
         if (!Array.isArray(proposals)) {
@@ -57,35 +170,39 @@ async function loadProposals(prefetchedProposals) {
             if (!res.ok) throw new Error('載入失敗');
             proposals = await res.json();
         }
-        
-        if (proposals.length === 0) {
-            board.innerHTML = '<p class="empty-text">目前沒有公告中的行程提案。</p>';
-            return;
+
+        const todayTaiwan = window.YashYashTripOrder.taiwanDateKey();
+        const { active, expired } = window.YashYashTripOrder.partitionProposals(proposals, todayTaiwan);
+
+        if (active.length === 0) {
+            const empty = document.createElement('p');
+            empty.className = 'empty-text';
+            empty.textContent = proposals.length === 0 ? '目前沒有公告中的行程提案。' : '目前沒有進行中的旅行提案。';
+            board.replaceChildren(empty);
+        } else {
+            board.replaceChildren(...active.map(p => createProposalCard(p, todayTaiwan)));
         }
-        
-        board.replaceChildren();
-        proposals.forEach(p => {
-            const isCreator = p.creatorId
-                ? String(p.creatorId) === String(currentUser._id)
-                : (p.creatorAccount || p.votes?.[0]) === currentUser.account;
-            const hasVoted = p.votes.includes(currentUser.account);
-            const progress = Math.min((p.votes.length / p.min) * 100, 100);
-            const isPending = p.status === 'pending';
-            
-            const card=document.createElement('div'); card.className='proposal-card wabi-card';
-            const header=document.createElement('div'); header.style.cssText='display:flex;justify-content:space-between;align-items:start;margin-bottom:15px;';
-            const title=document.createElement('strong'); title.style.cssText='font-size:1.1rem;color:var(--text-color);'; title.textContent=`${p.creator} 發起的旅行`; header.appendChild(title); card.appendChild(header);
-            const date=document.createElement('div'); date.style.cssText='margin:12px 0;color:#666;'; date.textContent=`📅 ${formatDate(p.start)} ~ ${formatDate(p.end)}`; card.appendChild(date);
-            const summary=document.createElement('div'); summary.style.cssText='background:var(--bg-color);padding:12px;border-radius:8px;margin:12px 0;'; const progressText=document.createElement('div'); progressText.style.cssText='font-weight:bold;color:var(--accent-color);'; progressText.textContent=`參加人數 ${p.votes.length} / ${p.min}`; const track=document.createElement('div'); track.style.cssText='background:#ddd;height:8px;border-radius:10px;overflow:hidden;'; const bar=document.createElement('div'); bar.style.cssText=`background:var(--accent-color);height:100%;width:${progress}%;transition:width .3s;`; track.appendChild(bar); summary.append(progressText,track); card.appendChild(summary);
-            if(isPending){const pending=document.createElement('div');pending.style.cssText='background:#fff3cd;padding:10px;border-radius:8px;margin:10px 0;border-left:3px solid var(--clay);';const strong=document.createElement('strong');strong.textContent='🎉 人數已達標！';const small=document.createElement('small');small.textContent='等待發起人確認建立正式行程';pending.append(strong,document.createElement('br'),small);card.appendChild(pending);}
-            const actions=document.createElement('div'); actions.style.cssText='display:flex;gap:8px;margin-top:15px;';
-            if (isCreator) { const edit=document.createElement('button'); edit.className='btn-small'; edit.style.fontSize='.7rem'; edit.textContent='✏️ 編輯'; edit.addEventListener('click',()=>editProposal(p._id)); header.appendChild(edit); }
-            const voteBtn=document.createElement('button'); voteBtn.className='btn-primary'; voteBtn.style.flex='1'; voteBtn.textContent=hasVoted?'✓ 已報名':'✋ 我要參加'; voteBtn.disabled=hasVoted; if(!hasVoted)voteBtn.addEventListener('click',()=>vote(p._id)); actions.appendChild(voteBtn);
-            if(isCreator){const del=document.createElement('button');del.className='btn-small';del.style.cssText='color:var(--danger);border-color:var(--danger);';del.textContent='🗑️';del.addEventListener('click',()=>deleteProposal(p._id));actions.appendChild(del);} card.appendChild(actions); board.appendChild(card); });
-        
+
+        if (expiredContainer) {
+            if (expired.length === 0) {
+                expiredContainer.replaceChildren();
+            } else {
+                const details = document.createElement('details');
+                details.className = 'expired-proposals-section';
+                const summary = document.createElement('summary');
+                summary.className = 'expired-proposals-summary';
+                summary.textContent = `已過期提案 (${expired.length})`;
+                const expiredBoard = document.createElement('div');
+                expiredBoard.className = 'board expired-proposals-board';
+                expired.forEach(p => expiredBoard.appendChild(createProposalCard(p, todayTaiwan)));
+                details.append(summary, expiredBoard);
+                expiredContainer.replaceChildren(details);
+            }
+        }
     } catch (e) {
         console.error("載入提案失敗:", e);
         board.innerHTML = '<p class="empty-text" style="color: var(--danger);">載入失敗，請重新整理頁面</p>';
+        if (expiredContainer) expiredContainer.replaceChildren();
     }
 }
 
