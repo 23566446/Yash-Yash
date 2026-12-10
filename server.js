@@ -1106,9 +1106,12 @@ function logAiProviderError(error, category, logger = console) {
     const status = error?.providerStatus || null;
     const code = error?.providerCode || null;
     const payload = { category, status, code };
+    if (category === 'AI_BILLING_ERROR') {
+        logger.error('AI provider quota exhausted (429):', { ...payload, reason: 'insufficient_quota' });
+        return;
+    }
     if (status === 429 || category === 'AI_RATE_LIMIT') {
-        const reason = category === 'AI_BILLING_ERROR' ? 'quota_exhausted' : 'rate_limited';
-        (logger.warn || logger.error)('AI provider rate limit (429):', { ...payload, reason });
+        (logger.warn || logger.error)('AI provider rate limit (429):', { ...payload, reason: 'rate_limited' });
         return;
     }
     if (status === 401 || category === 'AI_AUTH_ERROR') {
