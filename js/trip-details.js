@@ -18,6 +18,7 @@ let PlaceClass;
 let polyline = null; 
 
 let participantsPopoverBound = false;
+let participantsRenderToken = 0;
 
 // === 初始化載入 ===
 window.onload = async () => {
@@ -74,10 +75,27 @@ async function fetchTripDetails() {
 async function fetchUsersByAccounts(accounts) {
     const unique = Array.from(new Set((accounts || []).filter(Boolean)));
     if (unique.length === 0) return [];
-    const qs = encodeURIComponent(unique.join(','));
-    const res = await fetch(`${API_URL}/api/users/by-accounts?accounts=${qs}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    const profiles = [];
+    for (let i = 0; i < unique.length; i += 20) {
+        const batch = unique.slice(i, i + 20);
+        const qs = encodeURIComponent(batch.join(','));
+        const res = await apiFetch(`${API_URL}/api/users/by-accounts?accounts=${qs}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const items = await res.json();
+        if (Array.isArray(items)) profiles.push(...items);
+    }
+    return profiles;
+}
+
+async function fetchUserProfile(account) {
+    if (!account) return null;
+    try {
+        const res = await apiFetch(`${API_URL}/api/users/${encodeURIComponent(account)}`);
+        if (!res.ok) return null;
+        return await res.json();
+    } catch (e) {
+        return null;
+    }
 }
 
 function getParticipantDisplayName(p) {
@@ -93,11 +111,8 @@ function getParticipantInitial(p) {
     return name ? name[0].toUpperCase() : "?";
 }
 
-function createParticipantAvatarEl(p) {
-    const wrap = document.createElement('div');
-    wrap.className = 'trip-participant-avatar';
-    wrap.title = getParticipantDisplayName(p);
-
+function setParticipantAvatarContent(wrap, p) {
+    wrap.replaceChildren();
     const avatar = window.safeImageSource((p?.avatar || "").trim(), '');
     if (avatar) {
         const img = document.createElement('img');
@@ -111,6 +126,13 @@ function createParticipantAvatarEl(p) {
     } else {
         wrap.textContent = getParticipantInitial(p);
     }
+}
+
+function createParticipantAvatarEl(p) {
+    const wrap = document.createElement('div');
+    wrap.className = 'trip-participant-avatar';
+    wrap.title = getParticipantDisplayName(p);
+    setParticipantAvatarContent(wrap, p);
     return wrap;
 }
 
@@ -130,10 +152,37 @@ function bindParticipantsPopoverGlobalClose() {
     });
 }
 
+async function hydrateParticipantAvatars(profiles, avatarElementsByAccount, renderToken) {
+    const accounts = Array.from(new Set((profiles || []).map(p => p?.account).filter(Boolean)));
+    if (accounts.length === 0) return;
+
+    const concurrency = Math.min(4, accounts.length);
+    let cursor = 0;
+
+    async function worker() {
+        while (cursor < accounts.length) {
+            if (renderToken !== participantsRenderToken) return;
+            const account = accounts[cursor++];
+            const detail = await fetchUserProfile(account);
+            if (renderToken !== participantsRenderToken || !detail) continue;
+            const targets = avatarElementsByAccount.get(account) || [];
+            for (const wrap of targets) {
+                wrap.title = getParticipantDisplayName(detail);
+                if (detail.avatar) {
+                    setParticipantAvatarContent(wrap, detail);
+                }
+            }
+        }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+}
+
 async function renderTripParticipants(accounts) {
     const container = document.getElementById('trip-participants');
     if (!container) return;
 
+    const renderToken = ++participantsRenderToken;
     container.innerHTML = '';
     if (!Array.isArray(accounts) || accounts.length === 0) return;
 
@@ -144,14 +193,26 @@ async function renderTripParticipants(accounts) {
         profiles = await fetchUsersByAccounts(accounts);
     } catch (e) {
         console.warn("載入參與者頭像失敗，改用 fallback:", e);
-        profiles = accounts.map(a => ({ account: a, nickname: a, avatar: "" }));
+        profiles = accounts.map(a => ({ account: a, nickname: a }));
     }
+
+    if (renderToken !== participantsRenderToken) return;
+
+    const avatarElementsByAccount = new Map();
+    const trackAvatarEl = (account, el) => {
+        if (!account) return;
+        const list = avatarElementsByAccount.get(account) || [];
+        list.push(el);
+        avatarElementsByAccount.set(account, list);
+    };
 
     const visible = profiles.slice(0, 3);
     const hidden = profiles.slice(3);
 
     visible.forEach(p => {
-        container.appendChild(createParticipantAvatarEl(p));
+        const avatarEl = createParticipantAvatarEl(p);
+        trackAvatarEl(p.account, avatarEl);
+        container.appendChild(avatarEl);
     });
 
     if (hidden.length > 0) {
@@ -174,7 +235,9 @@ async function renderTripParticipants(accounts) {
         hidden.forEach(p => {
             const row = document.createElement('div');
             row.className = 'trip-participant-row';
-            row.appendChild(createParticipantAvatarEl(p));
+            const avatarEl = createParticipantAvatarEl(p);
+            trackAvatarEl(p.account, avatarEl);
+            row.appendChild(avatarEl);
 
             const name = document.createElement('div');
             name.className = 'trip-participant-name';
@@ -187,6 +250,8 @@ async function renderTripParticipants(accounts) {
         container.appendChild(moreBtn);
         container.appendChild(popover);
     }
+
+    await hydrateParticipantAvatars(profiles, avatarElementsByAccount, renderToken);
 }
 
 function renderItinerary() {

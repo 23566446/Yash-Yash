@@ -13,9 +13,18 @@ const { buildTripContext } = require('./lib/ai-context');
 const { validateQuestion, createRateWindow } = require('./lib/ai-utils');
 const aiProvider = require('./lib/ai-provider');
 const { tokenVersionOf, isTokenVersionCurrent, sessionMetadata } = require('./lib/session-utils');
+const {
+    MIN_PASSWORD_LENGTH,
+    migratePlaintextPasswords,
+    createAuthLimiters,
+    getClientIp,
+    accountRateKey,
+    isPlainObject
+} = require('./lib/auth-security');
 require('dotenv').config();
 
 const app = express();
+app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
 const TRUSTED_ORIGINS = ['https://23566446.github.io', 'http://127.0.0.1:5500', 'http://localhost:5500'];
 const io = new Server(httpServer, {
@@ -32,9 +41,7 @@ app.use(cors({
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
-const MONGO_URI =  process.env.MONGO_URI;
-
-mongoose.connect(MONGO_URI).then(() => console.log("✅ 成功連上 MongoDB!"));
+const MONGO_URI = process.env.MONGO_URI;
 
 // 資料模型
 const User = mongoose.model('User', new mongoose.Schema({
@@ -47,8 +54,11 @@ const User = mongoose.model('User', new mongoose.Schema({
     tokenVersion: { type: Number, default: 0 }
 }));
 
-const JWT_SECRET = process.env.JWT_SECRET;
+function getJwtSecret() {
+    return process.env.JWT_SECRET;
+}
 const BCRYPT_ROUNDS = 12;
+const authLimiters = createAuthLimiters();
 const aiRateWindow = createRateWindow();
 const RASTER_DATA_URL = /^data:image\/(jpeg|png|webp|gif|heic|heif|avif);base64,[A-Za-z0-9+/=\s]+$/i;
 function validImageData(value, maxLength) { return typeof value === 'string' && value.length <= maxLength && RASTER_DATA_URL.test(value); }
@@ -65,18 +75,20 @@ function toPublicUser(user) {
 }
 
 function createToken(user) {
-    if (!JWT_SECRET) throw new Error('JWT_SECRET is not configured');
-    return jwt.sign({ sub: user._id.toString(), account: user.account, role: user.role, ver: tokenVersionOf(user.tokenVersion) }, JWT_SECRET, { expiresIn: '7d' });
+    const secret = getJwtSecret();
+    if (!secret) throw new Error('JWT_SECRET is not configured');
+    return jwt.sign({ sub: user._id.toString(), account: user.account, role: user.role, ver: tokenVersionOf(user.tokenVersion) }, secret, { expiresIn: '7d' });
 }
 
 async function authenticateToken(req, res, next) {
     const authorization = req.headers.authorization || '';
     const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : null;
     if (!token) return res.status(401).json({ message: '需要登入驗證' });
-    if (!JWT_SECRET) return res.status(500).json({ message: '伺服器驗證設定未完成' });
+    const secret = getJwtSecret();
+    if (!secret) return res.status(500).json({ message: '伺服器驗證設定未完成' });
 
     try {
-        const payload = jwt.verify(token, JWT_SECRET);
+        const payload = jwt.verify(token, secret);
         const user = await User.findById(payload.sub);
         if (!user || !isTokenVersionCurrent(payload, user)) return res.status(401).json({ message: '驗證已失效，請重新登入' });
         req.user = user;
@@ -199,10 +211,30 @@ app.get('/api/health', (req, res) => {
 // [註冊]
 app.post('/api/register', async (req, res) => {
     try {
-        const { account, password, nickname, gender, licenseKey } = req.body;
-        if (!JWT_SECRET) return res.status(500).json({ message: '伺服器驗證設定未完成' });
-        if (!account || !password || typeof nickname !== 'string' || !nickname.trim() || nickname.length > 50) return res.status(400).json({ message: '帳號、密碼與暱稱為必填' });
-        const license = await License.findOne({ key: licenseKey?.trim() });
+        const ip = getClientIp(req);
+        if (!authLimiters.registerIp.allow(ip)) {
+            return res.status(429).json({ message: '註冊請求過於頻繁，請於 15 分鐘後再試' });
+        }
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { account, password, nickname, gender, licenseKey } = body;
+        if (!getJwtSecret()) return res.status(500).json({ message: '伺服器驗證設定未完成' });
+        if (
+            typeof account !== 'string' ||
+            typeof password !== 'string' ||
+            typeof nickname !== 'string' ||
+            typeof licenseKey !== 'string' ||
+            (gender !== undefined && typeof gender !== 'string')
+        ) {
+            return res.status(400).json({ message: '註冊資料格式不正確' });
+        }
+        if (!account.trim() || !nickname.trim() || nickname.length > 50 || !licenseKey.trim()) {
+            return res.status(400).json({ message: '帳號、密碼、暱稱與金鑰為必填' });
+        }
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            return res.status(400).json({ message: '密碼長度至少需 8 個字元' });
+        }
+
+        const license = await License.findOne({ key: licenseKey.trim() });
         if (!license || license.used >= license.limit) return res.status(403).json({ message: "金鑰無效或已達使用上限" });
 
         const existingUser = await User.findOne({ account });
@@ -222,21 +254,38 @@ app.post('/api/register', async (req, res) => {
 // [登入]
 app.post('/api/login', async (req, res) => {
     try {
-        const { account, password } = req.body;
-        if (!JWT_SECRET) return res.status(500).json({ message: '伺服器驗證設定未完成' });
-        const user = await User.findOne({ account }).select('+password');
-        if (!user) return res.status(401).json({ message: "帳號或密碼錯誤" });
-
-        const isBcryptHash = /^\$2[aby]\$\d{2}\$/.test(user.password);
-        const passwordMatches = isBcryptHash
-            ? await bcrypt.compare(password || '', user.password)
-            : password === user.password;
-        if (!passwordMatches) return res.status(401).json({ message: "帳號或密碼錯誤" });
-
-        if (!isBcryptHash) {
-            user.password = await bcrypt.hash(password, BCRYPT_ROUNDS);
-            await user.save();
+        const ip = getClientIp(req);
+        if (!authLimiters.loginIp.allow(ip)) {
+            return res.status(429).json({ message: '登入請求過於頻繁，請於 15 分鐘後再試' });
         }
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { account, password } = body;
+        if (typeof account !== 'string' || typeof password !== 'string') {
+            return res.status(400).json({ message: '帳號與密碼格式不正確' });
+        }
+        if (!account.trim() || !password) {
+            return res.status(400).json({ message: '請輸入帳號與密碼' });
+        }
+
+        const key = accountRateKey(ip, account);
+        if (authLimiters.loginAccount.isLimited(key)) {
+            return res.status(429).json({ message: '此帳號嘗試登入失敗次數過多，請於 15 分鐘後再試' });
+        }
+
+        if (!getJwtSecret()) return res.status(500).json({ message: '伺服器驗證設定未完成' });
+        const user = await User.findOne({ account }).select('+password');
+        if (!user) {
+            authLimiters.loginAccount.record(key);
+            return res.status(401).json({ message: "帳號或密碼錯誤" });
+        }
+
+        const passwordMatches = typeof user.password === 'string' && await bcrypt.compare(password, user.password);
+        if (!passwordMatches) {
+            authLimiters.loginAccount.record(key);
+            return res.status(401).json({ message: "帳號或密碼錯誤" });
+        }
+
+        authLimiters.loginAccount.clear(key);
         res.json({ message: "登入成功", user: toPublicUser(user), token: createToken(user) });
     } catch (error) { res.status(500).json({ message: "伺服器錯誤" }); }
 });
@@ -257,11 +306,26 @@ app.put('/api/admin/change-role', authenticateToken, requireAdmin, async (req, r
 // [更新個人資料]
 app.put('/api/users/update', authenticateToken, async (req, res) => {
     try {
-        const { nickname, password, gender, avatar } = req.body;
-        if (typeof nickname !== 'string' || !nickname.trim() || nickname.length > 50 || (avatar !== undefined && avatar !== '' && !validImageData(avatar, 7 * 1024 * 1024))) return res.status(400).json({ message: '個人資料不合法' });
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { nickname, password, gender, avatar } = body;
+        if (
+            typeof nickname !== 'string' ||
+            !nickname.trim() ||
+            nickname.length > 50 ||
+            (gender !== undefined && typeof gender !== 'string') ||
+            (avatar !== undefined && avatar !== '' && !validImageData(avatar, 7 * 1024 * 1024))
+        ) {
+            return res.status(400).json({ message: '個人資料不合法' });
+        }
+        if (password !== undefined && typeof password !== 'string') {
+            return res.status(400).json({ message: '密碼格式不正確' });
+        }
         let updateData = { nickname, gender, avatar };
         let passwordChanged = false;
-        if (password && password.trim() !== "") {
+        if (typeof password === 'string' && password.trim() !== "") {
+            if (password.length < MIN_PASSWORD_LENGTH) {
+                return res.status(400).json({ message: '密碼長度至少需 8 個字元' });
+            }
             updateData.password = await bcrypt.hash(password, BCRYPT_ROUNDS);
             passwordChanged = true; 
         }
@@ -276,26 +340,55 @@ app.put('/api/users/update', authenticateToken, async (req, res) => {
     } catch (error) { res.status(500).json({ message: "更新失敗" }); }
 });
 
-// [公開] 依帳號批次取得使用者公開資料（暱稱/頭像）
+// [需登入] 依帳號批次取得使用者公開基本資料（僅帳號與暱稱，不含頭像）
 // GET /api/users/by-accounts?accounts=a,b,c
-app.get('/api/users/by-accounts', async (req, res) => {
+app.get('/api/users/by-accounts', authenticateToken, async (req, res) => {
     try {
-        const raw = (req.query.accounts || "").toString();
+        const raw = req.query.accounts === undefined ? '' : req.query.accounts;
+        if (typeof raw !== 'string') {
+            return res.status(400).json({ message: '帳號查詢參數格式不正確' });
+        }
         const accounts = raw.split(',').map(s => s.trim()).filter(Boolean);
         if (accounts.length === 0) return res.json([]);
+        if (accounts.length > 20) {
+            return res.status(400).json({ message: '單次最多只能查詢 20 筆帳號' });
+        }
 
+        const uniqueAccounts = Array.from(new Set(accounts));
         const users = await User.find(
-            { account: { $in: accounts } },
-            { account: 1, nickname: 1, avatar: 1, _id: 0 }
+            { account: { $in: uniqueAccounts } },
+            { account: 1, nickname: 1, _id: 0 }
         );
         const map = new Map(users.map(u => [u.account, u]));
 
         // 依照輸入順序回傳，缺資料的用 fallback
         res.json(accounts.map(acc => {
             const u = map.get(acc);
-            if (!u) return { account: acc, nickname: acc, avatar: "" };
-            return { account: u.account, nickname: u.nickname || u.account, avatar: u.avatar || "" };
+            if (!u) return { account: acc, nickname: acc };
+            return { account: u.account, nickname: u.nickname || u.account };
         }));
+    } catch (e) {
+        res.status(500).json({ message: "讀取使用者資料失敗" });
+    }
+});
+
+// [需登入] 取得單一使用者公開資料（含頭像）
+app.get('/api/users/:account', authenticateToken, async (req, res) => {
+    try {
+        const account = req.params.account;
+        if (typeof account !== 'string' || !account.trim()) {
+            return res.status(400).json({ message: '帳號參數不合法' });
+        }
+        const user = await User.findOne(
+            { account },
+            { account: 1, nickname: 1, avatar: 1, _id: 0 }
+        );
+        if (!user) return res.status(404).json({ message: '找不到使用者' });
+        res.json({
+            account: user.account,
+            nickname: user.nickname || user.account,
+            avatar: user.avatar || ''
+        });
     } catch (e) {
         res.status(500).json({ message: "讀取使用者資料失敗" });
     }
@@ -376,14 +469,43 @@ app.delete('/api/admin/licenses/:id', authenticateToken, requireAdmin, async (re
         res.json({ message: "金鑰已刪除" });
     } catch (e) { res.status(500).json({ message: "伺服器刪除出錯" }); }
 });
-app.put('/api/admin/reset-password', authenticateToken, requireAdmin, async (req, res) => {
+function rateLimitResetIp(req, res, next) {
+    const ip = getClientIp(req);
+    if (!authLimiters.resetIp.allow(ip)) {
+        return res.status(429).json({ message: '重設密碼請求過於頻繁，請於 15 分鐘後再試' });
+    }
+    next();
+}
+
+app.put('/api/admin/reset-password', rateLimitResetIp, authenticateToken, requireAdmin, async (req, res) => {
     try {
-        const { targetUserId, newPassword } = req.body;
-        if (!targetUserId || !mongoose.isValidObjectId(targetUserId)) return res.status(400).json({ message: '使用者資料不合法' });
-        if (typeof newPassword !== 'string' || newPassword.length === 0) return res.status(400).json({ message: '密碼不能為空' });
+        const ip = getClientIp(req);
+        const key = accountRateKey(ip, req.user.account);
+        if (authLimiters.resetAccount.isLimited(key)) {
+            return res.status(429).json({ message: '重設密碼錯誤次數過多，請於 15 分鐘後再試' });
+        }
+
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { targetUserId, newPassword } = body;
+        if (typeof targetUserId !== 'string' || !mongoose.isValidObjectId(targetUserId)) {
+            authLimiters.resetAccount.record(key);
+            return res.status(400).json({ message: '使用者資料不合法' });
+        }
+        if (typeof newPassword !== 'string') {
+            authLimiters.resetAccount.record(key);
+            return res.status(400).json({ message: '密碼格式不正確' });
+        }
+        if (newPassword.length < MIN_PASSWORD_LENGTH) {
+            authLimiters.resetAccount.record(key);
+            return res.status(400).json({ message: '密碼長度至少需 8 個字元' });
+        }
         const target = await User.findById(targetUserId);
-        if (!target) return res.status(404).json({ message: '找不到使用者' });
+        if (!target) {
+            authLimiters.resetAccount.record(key);
+            return res.status(404).json({ message: '找不到使用者' });
+        }
         await User.findByIdAndUpdate(targetUserId, { $set: { password: await bcrypt.hash(newPassword, BCRYPT_ROUNDS) }, $inc: { tokenVersion: 1 } });
+        authLimiters.resetAccount.clear(key);
         io.to(`user:${target.account}`).emit('session:revoked');
         io.in(`user:${target.account}`).disconnectSockets(true);
         res.json({ message: "密碼重設成功" });
@@ -904,8 +1026,9 @@ const PORT = process.env.PORT || 3000;
 io.use(async (socket, next) => {
     try {
         const token = socket.handshake.auth?.token;
-        if (!token || !JWT_SECRET) return next(new Error('unauthorized'));
-        const payload = jwt.verify(token, JWT_SECRET);
+        const secret = getJwtSecret();
+        if (!token || !secret) return next(new Error('unauthorized'));
+        const payload = jwt.verify(token, secret);
         const user = await User.findById(payload.sub);
         if (!user || !isTokenVersionCurrent(payload, user)) return next(new Error('unauthorized'));
         socket.user = user;
@@ -931,4 +1054,35 @@ io.on('connection', socket => {
     });
 });
 
-httpServer.listen(PORT, () => console.log(`🚀 YashYash 伺服器運作中: ${PORT}`));
+async function startServer() {
+    await mongoose.connect(MONGO_URI);
+    console.log("✅ 成功連上 MongoDB!");
+    const migratedCount = await migratePlaintextPasswords(User);
+    if (migratedCount > 0) {
+        console.log(`🔒 已遷移 ${migratedCount} 筆明文密碼`);
+    }
+    await new Promise((resolve) => {
+        httpServer.listen(PORT, () => {
+            console.log(`🚀 YashYash 伺服器運作中: ${PORT}`);
+            resolve();
+        });
+    });
+}
+
+if (require.main === module) {
+    startServer().catch((err) => {
+        console.error('❌ 伺服器啟動失敗:', err);
+        process.exit(1);
+    });
+}
+
+module.exports = {
+    app,
+    httpServer,
+    User,
+    License,
+    migratePlaintextPasswords,
+    authLimiters,
+    createToken,
+    startServer
+};

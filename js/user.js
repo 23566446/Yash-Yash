@@ -180,12 +180,14 @@ async function updateMyInfo() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId: currentUser._id, nickname: newNick, password: newPw, gender: newGen, avatar: currentAvatarBase64 })
         });
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
         if (response.ok) {
             if (result.logoutRequired) { alert("密碼已變更，請重新登入！"); logout(); return; }
             alert("個人資料更新成功！");
             localStorage.setItem('yashyash_user', JSON.stringify(result.user));
             location.reload();
+        } else {
+            alert(result?.message || "更新失敗");
         }
     } catch (err) { alert("連線失敗"); }
 }
