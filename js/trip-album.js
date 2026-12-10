@@ -3,7 +3,14 @@ const urlParams = new URLSearchParams(window.location.search);
 const tripId = urlParams.get('id');
 let currentUser = null;
 let tripData = null;
+const PHOTO_PAGE_LIMIT = 12;
+const MAX_UPLOAD_BATCH = 20;
+const MAX_TRIP_PHOTOS = 100;
 let allPhotos = [];
+let loadedPage = 0;
+let totalPhotos = 0;
+let hasMorePhotos = false;
+let isLoadingPhotos = false;
 let sortables = [];
 let currentUploadDay = 0;
 let currentLightboxPhotoId = null;
@@ -26,24 +33,113 @@ window.onload = async () => {
         if (tripRes.status === 403) return denyAccess();
         if (!tripRes.ok) throw new Error('載入行程失敗');
         tripData = await tripRes.json();
-        await loadPhotos();
+        await loadPhotos({ pagesToLoad: Math.max(1, loadedPage) });
     } catch (err) {
         console.error("初始化失敗", err);
     }
 };
 
-// --- 2. 載入照片資料 ---
-async function loadPhotos() {
+// --- 2. 載入照片資料 (支援分頁) ---
+async function fetchPhotoPage(page) {
+    const res = await apiFetch(`${API_URL}/api/trips/${encodeURIComponent(tripId)}/photos?page=${page}&limit=${PHOTO_PAGE_LIMIT}`);
+    if (res.status === 403) {
+        denyAccess();
+        return null;
+    }
+    if (!res.ok) throw new Error("載入照片失敗");
+    const payload = await res.json().catch(() => null);
+    if (Array.isArray(payload)) {
+        return { items: payload, page: 1, total: payload.length, hasMore: false };
+    }
+    if (!payload || !Array.isArray(payload.items)) {
+        console.error("照片資料格式錯誤");
+        return { items: [], page, total: 0, hasMore: false };
+    }
+    return payload;
+}
+
+function mergeUniquePhotos(existing, incoming) {
+    const map = new Map();
+    for (const photo of existing) {
+        if (photo && photo._id !== undefined) map.set(String(photo._id), photo);
+    }
+    for (const photo of incoming) {
+        if (photo && photo._id !== undefined) map.set(String(photo._id), photo);
+    }
+    return Array.from(map.values());
+}
+
+async function loadPhotos({ append = false, pagesToLoad = 1 } = {}) {
+    if (isLoadingPhotos) return;
+    isLoadingPhotos = true;
+    renderPagination();
     try {
-        const res = await apiFetch(`${API_URL}/api/trips/${tripId}/photos`);
-        if (res.status === 403) return denyAccess();
-        if (!res.ok) throw new Error('載入照片失敗');
-        const photos = await res.json().catch(() => null);
-        allPhotos = Array.isArray(photos) ? photos : [];
-        if (!Array.isArray(photos)) console.error('照片資料格式錯誤');
+        if (append) {
+            const nextPage = loadedPage + 1;
+            const data = await fetchPhotoPage(nextPage);
+            if (!data) return;
+            allPhotos = mergeUniquePhotos(allPhotos, data.items);
+            loadedPage = data.page || nextPage;
+            totalPhotos = Number.isInteger(data.total) ? data.total : allPhotos.length;
+            hasMorePhotos = Boolean(data.hasMore);
+        } else {
+            const targetPages = Math.max(1, pagesToLoad);
+            let collected = [];
+            let lastPage = 0;
+            let total = 0;
+            let hasMore = false;
+            for (let p = 1; p <= targetPages; p++) {
+                const data = await fetchPhotoPage(p);
+                if (!data) return;
+                collected = mergeUniquePhotos(collected, data.items);
+                lastPage = data.page || p;
+                total = Number.isInteger(data.total) ? data.total : collected.length;
+                hasMore = Boolean(data.hasMore);
+                if (!hasMore) break;
+            }
+            allPhotos = collected;
+            loadedPage = lastPage;
+            totalPhotos = total;
+            hasMorePhotos = hasMore;
+        }
         renderAlbum();
     } catch (err) {
         console.error("載入照片失敗", err);
+    } finally {
+        isLoadingPhotos = false;
+        renderPagination();
+    }
+}
+
+function renderPagination() {
+    let container = document.getElementById("album-pagination");
+    if (!container) {
+        const albumMain = document.querySelector(".album-container");
+        if (!albumMain) return;
+        container = document.createElement("div");
+        container.id = "album-pagination";
+        container.className = "album-pagination";
+        albumMain.appendChild(container);
+    }
+    container.style.cssText = "display:flex; flex-direction:column; align-items:center; gap:8px; margin:16px 0 24px;";
+    container.replaceChildren();
+
+    if (totalPhotos === 0 && allPhotos.length === 0) return;
+
+    const info = document.createElement("p");
+    info.className = "empty-text";
+    info.style.margin = "0";
+    info.textContent = `已載入 ${allPhotos.length} / ${totalPhotos} 張照片（單趟上限 ${MAX_TRIP_PHOTOS} 張）`;
+    container.appendChild(info);
+
+    if (hasMorePhotos) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-small";
+        btn.disabled = isLoadingPhotos;
+        btn.textContent = isLoadingPhotos ? "載入中..." : "載入更多照片";
+        btn.addEventListener("click", () => loadPhotos({ append: true }));
+        container.appendChild(btn);
     }
 }
 
@@ -122,6 +218,18 @@ async function handleFileUpload(event) {
     const files = Array.from(event.target.files);
     if (files.length === 0 || isUploadingPhotos) return;
 
+    if (files.length > MAX_UPLOAD_BATCH) {
+        window.showToast?.(`單次最多只能選擇 ${MAX_UPLOAD_BATCH} 張照片`, "error", 5500);
+        event.target.value = "";
+        return;
+    }
+    if (totalPhotos + files.length > MAX_TRIP_PHOTOS) {
+        const remaining = Math.max(0, MAX_TRIP_PHOTOS - totalPhotos);
+        window.showToast?.(`超過單趟相簿上限（最多 ${MAX_TRIP_PHOTOS} 張，目前尚可上傳 ${remaining} 張）`, "error", 5500);
+        event.target.value = "";
+        return;
+    }
+
     const uploadDay = currentUploadDay;
     const baseOrder = window.YashYashPhotoUtils.nextPhotoBaseOrder(allPhotos, uploadDay);
     const status = document.getElementById('upload-status');
@@ -180,7 +288,9 @@ function viewPhoto(id) {
     currentLightboxPhotoId = id;
     const isAdmin = currentUser.role === 'admin';
     const isOwner = photo?.uploaderAccount === currentUser.account;
-    const isCreator = tripData?.creatorAccount === currentUser.account;
+    const isCreator = tripData?.creatorId
+        ? String(tripData.creatorId) === String(currentUser._id)
+        : (tripData?.creatorAccount || tripData?.participants?.[0]) === currentUser.account;
     delBtn.style.display = (isAdmin || isOwner || isCreator) ? 'block' : 'none';
     
 }
@@ -200,7 +310,7 @@ async function deletePhoto(id) {
         const res = await apiFetch(`${API_URL}/api/photos/${id}`, { method: 'DELETE' });
         if (res.ok) {
             closeLightbox();
-            loadPhotos();
+            await loadPhotos({ pagesToLoad: Math.max(1, loadedPage) });
         } else {
             alert("刪除失敗");
         }
@@ -228,14 +338,21 @@ async function handleReorder(dayIdx, gridElement) {
 
 // --- 7. 打包下載 ---
 async function downloadAllPhotos() {
+    if (hasMorePhotos) {
+        while (hasMorePhotos) {
+            const prevLength = allPhotos.length;
+            await loadPhotos({ append: true });
+            if (allPhotos.length === prevLength) break;
+        }
+    }
     if (allPhotos.length === 0) return alert("相簿裡沒有照片可以下載");
-    
+
     const zip = new JSZip();
     const folder = zip.folder(`${tripData.title}_相簿`);
 
     allPhotos.forEach((p, index) => {
-        const base64Data = p.imageData.split(',')[1];
-        folder.file(`Day${p.dayIndex + 1}_${index}.jpg`, base64Data, {base64: true});
+        const base64Data = typeof p.imageData === "string" && p.imageData.includes(",") ? p.imageData.split(",")[1] : "";
+        if (base64Data) folder.file(`Day${p.dayIndex + 1}_${index}.jpg`, base64Data, {base64: true});
     });
 
     try {

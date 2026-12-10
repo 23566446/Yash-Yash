@@ -65,7 +65,9 @@ async function loadProposals(prefetchedProposals) {
         
         board.replaceChildren();
         proposals.forEach(p => {
-            const isCreator = p.creatorAccount === currentUser.account;
+            const isCreator = p.creatorId
+                ? String(p.creatorId) === String(currentUser._id)
+                : (p.creatorAccount || p.votes?.[0]) === currentUser.account;
             const hasVoted = p.votes.includes(currentUser.account);
             const progress = Math.min((p.votes.length / p.min) * 100, 100);
             const isPending = p.status === 'pending';

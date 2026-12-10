@@ -57,7 +57,9 @@ async function fetchTripDetails() {
 
         await renderTripParticipants(currentTripData.participants || []);
 
-        const isOwner = currentTripData.creatorAccount === currentUser.account;
+        const isOwner = currentTripData.creatorId
+            ? String(currentTripData.creatorId) === String(currentUser._id)
+            : (currentTripData.creatorAccount || currentTripData.participants?.[0]) === currentUser.account;
         const isAdmin = currentUser.role === 'admin';
         const canEdit = isOwner || isAdmin;
 
@@ -781,46 +783,81 @@ async function editTripDates() {
     }
     
     // 驗證日期邏輯
-    if (new Date(newEnd) < new Date(newStart)) {
+    const startMs = Date.parse(newStart);
+    const endMs = Date.parse(newEnd);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
         alert("❌ 結束日期不能早於開始日期！");
         return;
     }
-    
+
+    const newDayCount = Math.ceil((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
+    const currentDays = Array.isArray(currentTripData.days) ? currentTripData.days : [];
+    let confirmTruncate = false;
+    if (newDayCount < currentDays.length) {
+        const removedLocations = currentDays
+            .slice(newDayCount)
+            .reduce((sum, day) => sum + (Array.isArray(day?.locations) ? day.locations.length : 0), 0);
+        if (removedLocations > 0) {
+            const confirmed = confirm(
+                `⚠️ 縮短行程將會刪除第 ${newDayCount + 1}～${currentDays.length} 天共 ${removedLocations} 個既有景點！\n\n確定要繼續修改日期嗎？`
+            );
+            if (!confirmed) return;
+            confirmTruncate = true;
+        }
+    }
+
     console.log("新開始日期:", newStart);
     console.log("新結束日期:", newEnd);
-    
+
+    const sendDateUpdate = (confirmedFlag) => apiFetch(`${API_URL}/api/trips/${tripId}/dates`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            startDate: newStart,
+            endDate: newEnd,
+            confirmTruncate: confirmedFlag
+        })
+    });
+
     try {
         console.log("📤 發送 API 請求...");
-        const response = await apiFetch(`${API_URL}/api/trips/${tripId}/dates`, {
-            method: 'PUT', 
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                startDate: newStart, 
-                endDate: newEnd 
-            })
-        });
-        
+        let response = await sendDateUpdate(confirmTruncate);
         console.log("📥 API 回應狀態:", response.status);
-        
+
+        if (response.status === 409) {
+            const conflictData = await response.json().catch(() => null);
+            if (conflictData?.code === 'DATES_TRUNCATION_CONFIRMATION_REQUIRED') {
+                const confirmed = confirm(`⚠️ ${conflictData.message}\n\n確定要繼續修改日期嗎？`);
+                if (!confirmed) return;
+                response = await sendDateUpdate(true);
+            } else {
+                alert(`❌ 更新失敗 (${response.status})\n${conflictData?.message || '日期修改衝突'}`);
+                return;
+            }
+        }
+
         if (!response.ok) {
-            const errorText = await response.text();
-            console.error("API 錯誤:", errorText);
-            alert(`❌ 更新失敗 (${response.status})\n${errorText}`);
+            const errorJson = await response.json().catch(() => null);
+            const errorMessage = errorJson?.message || await response.text().catch(() => '');
+            console.error("API 錯誤:", errorMessage);
+            alert(`❌ 更新失敗 (${response.status})\n${errorMessage}`);
             return;
         }
-        
+
         const result = await response.json();
         console.log("✅ API 回應成功:", result);
-        
+
         if (result.trip) {
             currentTripData = result.trip;
+            if (activeDayIndex >= currentTripData.days.length) {
+                activeDayIndex = Math.max(0, currentTripData.days.length - 1);
+            }
             alert(`✅ 日期已成功更新！\n\n新日期：${newStart} ~ ${newEnd}\n總天數：${currentTripData.days.length} 天`);
             renderItinerary();
             renderMarkers();
         } else {
             alert("⚠️ 更新成功但資料格式異常，請重新整理頁面");
         }
-        
     } catch (err) {
         console.error("❌ 修改日期失敗:", err);
         alert(`❌ 網路錯誤\n${err.message}\n\n請檢查網路連線或聯繫管理員`);

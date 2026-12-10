@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yashyash-v22';
+const CACHE_NAME = 'yashyash-v23';
 const ASSETS = [
     './',
     './index.html',
