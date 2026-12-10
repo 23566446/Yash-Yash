@@ -534,14 +534,9 @@ function importProblem(res, status, code, message) {
 }
 
 function reportImportError(res, error, stage, uploadBytes) {
-    const codes = new Set(['XLSX_INVALID_FILE', 'XLSX_TOO_LARGE', 'XLSX_PARSE_FAILED', 'XLSX_MISSING_SHEET',
-        'XLSX_HEADER_MISMATCH', 'XLSX_ROW_LIMIT', 'XLSX_ROW_INVALID', 'IMPORT_UNRESOLVED_LOCATION',
-        'IMPORT_VERSION_CONFLICT', 'IMPORT_VERSION_INVALID']);
-    const known = codes.has(error.code);
-    const code = known ? error.code : 'IMPORT_FAILED';
-    console.error('Itinerary import:', { stage, code, errorName: error?.name === 'Error' ? 'Error' : 'Other', uploadBytes });
-    return importProblem(res, known ? (error.status || 400) : 500, code,
-        known ? error.message : '匯入處理失敗，請稍後再試');
+    const report = itineraryXlsx.buildImportErrorReport(error, stage, uploadBytes);
+    console.error('Itinerary import:', report.log);
+    return importProblem(res, report.status, report.body.code, report.body.message);
 }
 
 function sendWorkbook(res, workbook, filename) {

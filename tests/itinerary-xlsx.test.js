@@ -2,8 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
 const {
-    HEADERS, normalizeRow, parseWorkbook, applyImport, mapUrlHostAllowed,
-    parseGoogleMapsCoordinates, requirePreviewVersion, safeFilename, buildWorkbook
+    HEADERS, DIAGNOSTIC_MAX_LENGTH, normalizeRow, parseWorkbook, applyImport, mapUrlHostAllowed,
+    parseGoogleMapsCoordinates, requirePreviewVersion, safeFilename, buildWorkbook,
+    sanitizeDiagnosticMessage, buildImportErrorReport
 } = require('../lib/itinerary-xlsx');
 
 const trip = { title: '台北', startDate: '2026-09-26', days: [
@@ -110,6 +111,68 @@ test('invalid XLSX diagnostics use distinct safe categories', async () => {
     const book = new ExcelJS.Workbook();
     book.addWorksheet('別的工作表');
     await assert.rejects(parseWorkbook(Buffer.from(await book.xlsx.writeBuffer()), trip), { code: 'XLSX_MISSING_SHEET' });
+});
+
+test('XLSX_PARSE_FAILED keeps generic public response and logs bounded safe diagnostics', async () => {
+    let parseError;
+    await assert.rejects(
+        parseWorkbook(Buffer.from('PK\x03\x04broken'), trip).catch(error => { parseError = error; throw error; }),
+        { code: 'XLSX_PARSE_FAILED', message: '無法解析 XLSX 檔案，請確認檔案未損壞或加密' }
+    );
+    assert.match(parseError.diagnosticMessage, /Corrupted zip/i);
+    assert.ok(parseError.diagnosticMessage.length <= DIAGNOSTIC_MAX_LENGTH);
+
+    const report = buildImportErrorReport(parseError, 'preview', 12);
+    assert.equal(report.status, 400);
+    assert.deepEqual(report.body, {
+        message: '無法解析 XLSX 檔案，請確認檔案未損壞或加密',
+        code: 'XLSX_PARSE_FAILED'
+    });
+    assert.equal('diagnosticMessage' in report.body, false);
+    assert.deepEqual(report.log, {
+        stage: 'preview',
+        code: 'XLSX_PARSE_FAILED',
+        errorName: 'Error',
+        uploadBytes: 12,
+        diagnosticMessage: parseError.diagnosticMessage
+    });
+
+    const dirtyDiagnostic = [
+        'Bad XML <c r="A1">SecretTitle</c> at https://www.google.com/maps?q=25.03,121.56',
+        'mongodb+srv://user:secretpass@cluster.example.net/yashyash',
+        'Bearer eyJhbGciOiJIUzI1NiJ9.payload123.sig456 token=supersecret sk-abcdefghij123456 ' + 'x'.repeat(200),
+        '    at Object.<anonymous> (/app/server.js:576:9)'
+    ].join('\n');
+    const sanitized = sanitizeDiagnosticMessage(dirtyDiagnostic);
+    assert.ok(sanitized.length <= DIAGNOSTIC_MAX_LENGTH);
+    assert.equal(sanitized.includes('SecretTitle'), false);
+    assert.equal(sanitized.includes('maps?q='), false);
+    assert.equal(sanitized.includes('secretpass'), false);
+    assert.equal(sanitized.includes('payload123'), false);
+    assert.equal(sanitized.includes('supersecret'), false);
+    assert.equal(sanitized.includes('sk-abcdefghij'), false);
+    assert.equal(sanitized.includes('/app/server.js'), false);
+
+    const unclosedXml = sanitizeDiagnosticMessage('XML error near <t>PrivateCellNote');
+    assert.equal(unclosedXml, 'XML error near [XML]');
+    assert.equal(unclosedXml.includes('PrivateCellNote'), false);
+
+    const scrubbedReport = buildImportErrorReport(
+        Object.assign(new Error('無法解析 XLSX 檔案，請確認檔案未損壞或加密'), {
+            code: 'XLSX_PARSE_FAILED',
+            diagnosticMessage: `Corrupted <t>note</t> https://maps.app.goo.gl/abc mongodb+srv://u:p@h/db token=abc\n    at load (/app/x.js:1:1)`
+        }),
+        'final',
+        256
+    );
+    assert.deepEqual(scrubbedReport.body, {
+        message: '無法解析 XLSX 檔案，請確認檔案未損壞或加密',
+        code: 'XLSX_PARSE_FAILED'
+    });
+    assert.ok(scrubbedReport.log.diagnosticMessage.includes('Corrupted [XML] [URL] [URL] token=[REDACTED]'));
+    assert.equal(scrubbedReport.log.diagnosticMessage.includes('maps.app.goo.gl'), false);
+    assert.equal(scrubbedReport.log.diagnosticMessage.includes('u:p@h'), false);
+    assert.equal(scrubbedReport.log.diagnosticMessage.includes('/app/x.js'), false);
 });
 
 test('mapUrl round-trips and old rows without mapUrl remain valid', async () => {
