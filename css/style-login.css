@@ -107,6 +107,17 @@ button {
     font-size: 0.85rem;
 }
 
+.auth-error {
+    margin: 10px 0 4px;
+    padding: 10px 12px;
+    border: 1px solid rgba(169, 77, 77, 0.32);
+    border-radius: 10px;
+    background: #fff0ed;
+    color: #8f1d1d;
+    font-size: 0.88rem;
+    line-height: 1.45;
+}
+
 .btn-primary:disabled {
     cursor: wait;
     opacity: 0.55;

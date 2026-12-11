@@ -412,17 +412,56 @@ document.getElementById('menu-open').addEventListener('click', toggleMenu);
 document.getElementById('menu-close').addEventListener('click', () => setMenuOpen(false));
 document.getElementById('drawer-overlay').addEventListener('click', () => setMenuOpen(false));
 document.getElementById('menu-logout').addEventListener('click', logout);
+document.getElementById('logout-cancel-btn')?.addEventListener('click', closeLogoutConfirmModal);
+document.getElementById('logout-confirm-btn')?.addEventListener('click', confirmLogout);
+document.getElementById('logout-confirm-modal')?.addEventListener('click', event => {
+    if (event.target === event.currentTarget) closeLogoutConfirmModal();
+});
 document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && document.body.classList.contains('drawer-open')) setMenuOpen(false);
+    if (event.key !== 'Escape') return;
+    const logoutModal = document.getElementById('logout-confirm-modal');
+    if (logoutModal && !logoutModal.hidden) {
+        closeLogoutConfirmModal();
+        return;
+    }
+    if (document.body.classList.contains('drawer-open')) setMenuOpen(false);
 });
 
 // ===== 登出功能 =====
-function logout() {
-    if (confirm("確定要登出嗎？")) {
-        localStorage.removeItem('yashyash_user');
-        localStorage.removeItem('yashyash_token');
-        location.href = 'login.html';
+function openLogoutConfirmModal() {
+    const modal = document.getElementById('logout-confirm-modal');
+    if (!modal) {
+        confirmLogout();
+        return;
     }
+    modal.hidden = false;
+    document.getElementById('logout-cancel-btn')?.focus?.();
+}
+
+function closeLogoutConfirmModal() {
+    const modal = document.getElementById('logout-confirm-modal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    if (document.body.classList.contains('drawer-open')) {
+        document.getElementById('menu-logout')?.focus?.();
+    } else {
+        document.getElementById('menu-open')?.focus?.();
+    }
+}
+
+function confirmLogout() {
+    if (window.YashYashSession?.clear) {
+        window.YashYashSession.clear();
+        return;
+    }
+    window.YashYashRealtime?.disconnect?.();
+    localStorage.removeItem('yashyash_user');
+    localStorage.removeItem('yashyash_token');
+    location.href = 'login.html';
+}
+
+function logout() {
+    openLogoutConfirmModal();
 }
 
 // ===== 日期格式化工具 =====
