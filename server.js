@@ -26,14 +26,47 @@ require('dotenv').config();
 const app = express();
 app.set('trust proxy', 1);
 const httpServer = http.createServer(app);
-const TRUSTED_ORIGINS = ['https://23566446.github.io', 'http://127.0.0.1:5500', 'http://localhost:5500'];
+const PRODUCTION_ORIGINS = ['https://23566446.github.io'];
+
+function buildTrustedOrigins(env = process.env) {
+    const origins = new Set(PRODUCTION_ORIGINS);
+    const rawExtra = typeof env?.CORS_ORIGINS === 'string' ? env.CORS_ORIGINS : '';
+    for (const entry of rawExtra.split(',')) {
+        const trimmed = entry.trim().replace(/\/+$/, '');
+        if (!trimmed) continue;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                origins.add(parsed.origin);
+            }
+        } catch {
+            // Ignore malformed CORS origin entries
+        }
+    }
+    return Array.from(origins);
+}
+
+function isTrustedOrigin(requestOrigin, env = process.env) {
+    if (!requestOrigin) return true;
+    return buildTrustedOrigins(env).includes(requestOrigin);
+}
+
 const io = new Server(httpServer, {
-    cors: { origin: TRUSTED_ORIGINS, methods: ['GET', 'POST'] }
+    cors: {
+        origin: (requestOrigin, callback) => callback(null, isTrustedOrigin(requestOrigin)),
+        methods: ['GET', 'POST']
+    }
 });
 
-// 中間件：調高限制以支持大頭照
+// 安全標頭與 CORS 中間件（調高限制以支持大頭照）
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+});
 app.use(cors({
-    origin: TRUSTED_ORIGINS,
+    origin: (requestOrigin, callback) => callback(null, isTrustedOrigin(requestOrigin)),
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     exposedHeaders: ['Content-Disposition']
@@ -108,35 +141,48 @@ function isTripParticipant(trip, user) {
     return trip.participants.includes(user.account);
 }
 
-async function getProposalCreatorAccount(proposal) {
-    if (proposal.creatorAccount) return proposal.creatorAccount;
-    const account = proposal.votes?.[0];
-    if (account) { proposal.creatorAccount = account; await proposal.save(); }
-    return account;
+function getLegacyProposalCreatorAccount(proposal) {
+    return proposal?.creatorAccount || proposal?.votes?.[0] || '';
 }
 
-async function getTripCreatorAccount(trip) {
-    if (trip.creatorAccount) return trip.creatorAccount;
-    const account = trip.participants?.[0];
-    if (account) { trip.creatorAccount = account; await trip.save(); }
-    return account;
+function isProposalCreator(proposal, user) {
+    if (!proposal || !user) return false;
+    if (proposal.creatorId) {
+        return String(proposal.creatorId) === String(user._id);
+    }
+    const legacyAccount = getLegacyProposalCreatorAccount(proposal);
+    return Boolean(legacyAccount && legacyAccount === user.account);
 }
 
-async function isTripCreatorOrAdmin(trip, user) {
-    return user.role === 'admin' || await getTripCreatorAccount(trip) === user.account;
+function getLegacyTripCreatorAccount(trip) {
+    return trip?.creatorAccount || trip?.participants?.[0] || '';
+}
+
+function isTripCreator(trip, user) {
+    if (!trip || !user) return false;
+    if (trip.creatorId) {
+        return String(trip.creatorId) === String(user._id);
+    }
+    const legacyAccount = getLegacyTripCreatorAccount(trip);
+    return Boolean(legacyAccount && legacyAccount === user.account);
+}
+
+function isTripCreatorOrAdmin(trip, user) {
+    return user?.role === 'admin' || isTripCreator(trip, user);
 }
 
 async function getAuthorizedTrip(req, res, creatorOnly = false, participantOnly = true) {
     let trip;
     try { trip = await Trip.findById(req.params.id); } catch (error) { return res.status(404).json({ message: '找不到該行程' }), null; }
     if (!trip) return res.status(404).json({ message: '找不到該行程' }), null;
-    const allowed = creatorOnly ? await isTripCreatorOrAdmin(trip, req.user) : participantOnly ? isTripParticipant(trip, req.user) : isTripParticipant(trip, req.user) || await isTripCreatorOrAdmin(trip, req.user);
+    const allowed = creatorOnly ? isTripCreatorOrAdmin(trip, req.user) : participantOnly ? isTripParticipant(trip, req.user) : isTripParticipant(trip, req.user) || isTripCreatorOrAdmin(trip, req.user);
     if (!allowed) return res.status(403).json({ message: '你沒有權限存取這個內容' }), null;
     return trip;
 }
 
 const Proposal = mongoose.model('Proposal', new mongoose.Schema({
     creator: String,
+    creatorId: String,
     creatorAccount: String,
     start: String,
     end: String,
@@ -151,6 +197,7 @@ const Trip = mongoose.model('Trip', new mongoose.Schema({
     endDate: String,
     participants: [String],
     creator: String,
+    creatorId: String,
     creatorAccount: String,
     days: [{
         dayNumber: Number,
@@ -208,6 +255,15 @@ app.get('/api/health', (req, res) => {
     });
 });
 
+const DEFAULT_PHOTO_PAGE_LIMIT = 12;
+const MAX_PHOTO_PAGE_LIMIT = 20;
+const MAX_TRIP_PHOTOS = 100;
+const MAX_TOTAL_PHOTOS = 500;
+
+function generateLicenseKey() {
+    return 'YASH-' + crypto.randomBytes(12).toString('hex').toUpperCase();
+}
+
 // [註冊]
 app.post('/api/register', async (req, res) => {
     try {
@@ -234,20 +290,35 @@ app.post('/api/register', async (req, res) => {
             return res.status(400).json({ message: '密碼長度至少需 8 個字元' });
         }
 
-        const license = await License.findOne({ key: licenseKey.trim() });
-        if (!license || license.used >= license.limit) return res.status(403).json({ message: "金鑰無效或已達使用上限" });
-
         const existingUser = await User.findOne({ account });
         if (existingUser) return res.status(400).json({ message: "帳號已存在" });
 
-        const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-        const newUser = new User({ account, password: passwordHash, nickname, gender, role: 'user' });
-        await newUser.save();
+        const license = await License.findOneAndUpdate(
+            { key: licenseKey.trim(), $expr: { $lt: ['$used', '$limit'] } },
+            { $inc: { used: 1 } },
+            { new: true }
+        );
+        if (!license) return res.status(403).json({ message: "金鑰無效或已達使用上限" });
 
-        license.used += 1;
-        await license.save();
-
-        res.status(201).json({ message: "註冊成功", user: toPublicUser(newUser), token: createToken(newUser) });
+        let userSaved = false;
+        try {
+            const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+            const newUser = new User({ account, password: passwordHash, nickname, gender, role: 'user' });
+            await newUser.save();
+            userSaved = true;
+            res.status(201).json({ message: "註冊成功", user: toPublicUser(newUser), token: createToken(newUser) });
+        } catch (saveError) {
+            if (!userSaved) {
+                await License.findOneAndUpdate(
+                    { _id: license._id, used: { $gt: 0 } },
+                    { $inc: { used: -1 } }
+                ).catch(() => {});
+            }
+            if (saveError?.code === 11000) {
+                return res.status(400).json({ message: "帳號已存在" });
+            }
+            throw saveError;
+        }
     } catch (error) { res.status(500).json({ message: "伺服器錯誤" }); }
 });
 
@@ -293,12 +364,32 @@ app.post('/api/login', async (req, res) => {
 // [變更角色權限]
 app.put('/api/admin/change-role', authenticateToken, requireAdmin, async (req, res) => {
     try {
-        const { targetUserId, newRole } = req.body;
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { targetUserId, newRole } = body;
+        if (typeof targetUserId !== 'string' || !mongoose.isValidObjectId(targetUserId)) {
+            return res.status(400).json({ message: "使用者資料不合法" });
+        }
+        if (!['user', 'admin'].includes(newRole)) return res.status(400).json({ message: "權限資料不合法" });
+
         const target = await User.findById(targetUserId);
         if (!target) return res.status(404).json({ message: "找不到使用者" });
         if (target.account === 'admin') return res.status(403).json({ message: "不可更動超級管理員權限" });
-        if (!['user', 'admin'].includes(newRole)) return res.status(400).json({ message: "權限資料不合法" });
+
+        if (target.role === 'admin' && newRole !== 'admin') {
+            const adminCount = await User.countDocuments({ role: 'admin' });
+            if (adminCount <= 1) {
+                return res.status(400).json({ message: "系統至少需保留一位管理員，無法降級最後一位管理員" });
+            }
+        }
+
         const updatedUser = await User.findByIdAndUpdate(targetUserId, { role: newRole }, { new: true });
+        if (target.role === 'admin' && newRole !== 'admin') {
+            const remainingAdmins = await User.countDocuments({ role: 'admin' });
+            if (remainingAdmins === 0) {
+                await User.findByIdAndUpdate(targetUserId, { role: 'admin' });
+                return res.status(400).json({ message: "系統至少需保留一位管理員，無法降級最後一位管理員" });
+            }
+        }
         res.json({ message: "權限更新成功", user: toPublicUser(updatedUser) });
     } catch (e) { res.status(500).json({ message: "更新失敗" }); }
 });
@@ -420,10 +511,10 @@ app.get('/api/home-bootstrap', authenticateToken, async (req, res) => {
     try {
         const [marquee, rawProposals, trips] = await Promise.all([
             Setting.findOne({ key: 'marquee' }, { value: 1, _id: 0 }).lean(),
-            Proposal.find({}, { creator: 1, creatorAccount: 1, start: 1, end: 1, min: 1, votes: 1, status: 1 }).lean(),
+            Proposal.find({}, { creator: 1, creatorId: 1, creatorAccount: 1, start: 1, end: 1, min: 1, votes: 1, status: 1 }).lean(),
             Trip.find(
                 { participants: req.user.account },
-                { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorAccount: 1 }
+                { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
             ).lean()
         ]);
 
@@ -431,7 +522,7 @@ app.get('/api/home-bootstrap', authenticateToken, async (req, res) => {
             ...proposal,
             creatorAccount: proposal.creatorAccount || proposal.votes?.[0] || ''
         }));
-        const notifications = proposals.filter(proposal => proposal.status === 'pending' && proposal.creatorAccount === req.user.account);
+        const notifications = proposals.filter(proposal => proposal.status === 'pending' && isProposalCreator(proposal, req.user));
 
         res.json({
             user: { ...toPublicUser(req.user), session: sessionMetadata(req.authPayload) },
@@ -456,7 +547,7 @@ app.post('/api/admin/licenses', authenticateToken, requireAdmin, async (req, res
     try {
         const limit = parseInt(req.body.limit, 10);
         if (!Number.isInteger(limit) || limit < 1) return res.status(400).json({ message: '使用次數不合法' });
-        const key = "YASH-" + Math.random().toString(36).substring(2, 6).toUpperCase() + Math.random().toString(36).substring(2, 6).toUpperCase();
+        const key = generateLicenseKey();
         const newL = new License({ key, limit });
         await newL.save();
         res.json(newL);
@@ -513,9 +604,18 @@ app.put('/api/admin/reset-password', rateLimitResetIp, authenticateToken, requir
 });
 app.delete('/api/admin/users/:id', authenticateToken, requireAdmin, async (req, res) => {
     try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(400).json({ message: '使用者資料不合法' });
+        }
         const target = await User.findById(req.params.id);
         if (!target) return res.status(404).json({ message: '找不到使用者' });
         if (target.account === 'admin') return res.status(403).json({ message: "不可刪除管理員" });
+        if (target.role === 'admin') {
+            const adminCount = await User.countDocuments({ role: 'admin' });
+            if (adminCount <= 1) {
+                return res.status(400).json({ message: '系統至少需保留一位管理員，無法刪除最後一位管理員' });
+            }
+        }
         await User.findByIdAndDelete(req.params.id);
         res.json({ message: "已移除使用者" });
     } catch (error) { res.status(500).json({ message: '刪除使用者失敗' }); }
@@ -524,12 +624,20 @@ app.delete('/api/admin/users/:id', authenticateToken, requireAdmin, async (req, 
 // [公告欄與行程 API]
 app.get('/api/proposals', authenticateToken, async (req, res) => {
     const proposals = await Proposal.find();
-    for (const proposal of proposals) await getProposalCreatorAccount(proposal);
     res.json(proposals);
 });
 app.post('/api/proposals', authenticateToken, async (req, res) => {
     if (!req.body.start || !req.body.end || Number.isNaN(Date.parse(req.body.start)) || Number.isNaN(Date.parse(req.body.end)) || new Date(req.body.end) < new Date(req.body.start) || !Number.isInteger(req.body.min) || req.body.min < 1) return res.status(400).json({ message: "提案資料不合法" });
-    const newP = new Proposal({ start: req.body.start, end: req.body.end, min: req.body.min, creator: req.user.nickname || req.user.account, creatorAccount: req.user.account, votes: [req.user.account], status: 'voting' });
+    const newP = new Proposal({
+        start: req.body.start,
+        end: req.body.end,
+        min: req.body.min,
+        creator: req.user.nickname || req.user.account,
+        creatorId: req.user._id.toString(),
+        creatorAccount: req.user.account,
+        votes: [req.user.account],
+        status: 'voting'
+    });
     await newP.save(); 
     res.status(201).json(newP);
 });
@@ -539,7 +647,7 @@ app.put('/api/proposals/:id', authenticateToken, async (req, res) => {
         const { start, end, min } = req.body;
         const prop = await Proposal.findById(req.params.id);
         if (!prop) return res.status(404).json({ message: "找不到該提案" });
-        if (req.user.role !== 'admin' && await getProposalCreatorAccount(prop) !== req.user.account) return res.status(403).json({ message: '你沒有權限存取這個內容' });
+        if (req.user.role !== 'admin' && !isProposalCreator(prop, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
 
         if (start) prop.start = start;
         if (end) prop.end = end;
@@ -562,7 +670,7 @@ app.put('/api/proposals/:id', authenticateToken, async (req, res) => {
 app.delete('/api/proposals/:id', authenticateToken, async (req, res) => {
     const prop = await Proposal.findById(req.params.id);
     if (!prop) return res.status(404).json({ message: '找不到提案' });
-    if (req.user.role !== 'admin' && await getProposalCreatorAccount(prop) !== req.user.account) return res.status(403).json({ message: '你沒有權限存取這個內容' });
+    if (req.user.role !== 'admin' && !isProposalCreator(prop, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
     await prop.deleteOne();
     res.json({ message: "OK" });
 });
@@ -579,7 +687,14 @@ app.post('/api/proposals/vote', authenticateToken, async (req, res) => {
         }
         await prop.save();
         if (shouldNotifyProposalPending(previousStatus, prop.status)) {
-            const creatorAccount = await getProposalCreatorAccount(prop);
+            let creatorAccount = prop.creatorAccount;
+            if (!creatorAccount && prop.creatorId) {
+                const creatorUser = await User.findById(prop.creatorId);
+                creatorAccount = creatorUser?.account || '';
+            }
+            if (!creatorAccount && !prop.creatorId) {
+                creatorAccount = getLegacyProposalCreatorAccount(prop);
+            }
             if (creatorAccount) io.to(`user:${creatorAccount}`).emit('notification:proposal-pending', { proposalId: prop._id.toString() });
         }
         res.json({ message: "投票成功", status: prop.status });
@@ -593,7 +708,7 @@ app.post('/api/trips/confirm', authenticateToken, async (req, res) => {
         const { proposalId, action, title } = req.body;
         const prop = await Proposal.findById(proposalId);
         if (!prop) return res.status(404).json({ message: "找不到提案" });
-        if (req.user.role !== 'admin' && await getProposalCreatorAccount(prop) !== req.user.account) return res.status(403).json({ message: '你沒有權限存取這個內容' });
+        if (req.user.role !== 'admin' && !isProposalCreator(prop, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
 
         if (action === 'confirm') {
             if (typeof title !== 'string' || !title.trim() || title.length > 100) return res.status(400).json({ message: '行程名稱不合法' });
@@ -605,13 +720,22 @@ app.post('/api/trips/confirm', authenticateToken, async (req, res) => {
             const end = new Date(prop.end);
             const diff = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)) + 1;
 
+            const legacyCreatorAccount = getLegacyProposalCreatorAccount(prop);
+            let resolvedCreatorId = prop.creatorId ? String(prop.creatorId) : '';
+            if (!resolvedCreatorId && legacyCreatorAccount) {
+                const creatorUser = await User.findOne({ account: legacyCreatorAccount });
+                if (creatorUser?._id) resolvedCreatorId = creatorUser._id.toString();
+            }
+            if (!resolvedCreatorId) resolvedCreatorId = req.user._id.toString();
+
             const t = new Trip({
                 title,
                 startDate: prop.start,
                 endDate: prop.end,
                 participants: prop.votes,
                 creator: prop.creator,
-                creatorAccount: await getProposalCreatorAccount(prop),
+                creatorId: resolvedCreatorId,
+                creatorAccount: prop.creatorAccount || legacyCreatorAccount || req.user.account,
                 days: Array.from({ length: diff }, (_, i) => ({ dayNumber: i + 1, locations: [] }))
             });
             await t.save();
@@ -625,7 +749,7 @@ app.get('/api/my-trips', authenticateToken, async (req, res) => {
     try {
         const trips = await Trip.find(
             { participants: req.user.account },
-            { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorAccount: 1 }
+            { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
         ).lean();
         res.json(trips);
     } catch (e) { res.status(500).send("讀取失敗"); }
@@ -633,7 +757,7 @@ app.get('/api/my-trips', authenticateToken, async (req, res) => {
 
 app.get('/api/trips/:id', authenticateToken, async (req, res) => {
     const trip = await getAuthorizedTrip(req, res, false, false);
-    if (trip) { await getTripCreatorAccount(trip); res.json(trip); }
+    if (trip) res.json(trip);
 });
 
 const itineraryUpload = multer({
@@ -803,52 +927,74 @@ app.post('/api/trips/:id/location/reorder', authenticateToken, async (req, res) 
 // ========== 【新增】修改行程日期 API ==========
 app.put('/api/trips/:id/dates', authenticateToken, async (req, res) => {
     try {
-        const { startDate, endDate } = req.body;
-        
+        const body = isPlainObject(req.body) ? req.body : {};
+        const { startDate, endDate, confirmTruncate } = body;
+
         console.log(`📅 收到日期修改請求 - Trip ID: ${req.params.id}`);
         console.log(`新開始日期: ${startDate}`);
         console.log(`新結束日期: ${endDate}`);
-        
-        if (!startDate || !endDate) {
+
+        if (typeof startDate !== 'string' || typeof endDate !== 'string' || !startDate.trim() || !endDate.trim()) {
             return res.status(400).json({ message: "開始日期和結束日期都必填" });
         }
-        
+
+        const startMs = Date.parse(startDate);
+        const endMs = Date.parse(endDate);
+        if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+            return res.status(400).json({ message: "日期格式不合法" });
+        }
+        if (endMs < startMs) {
+            return res.status(400).json({ message: "結束日期不能早於開始日期" });
+        }
+
         const trip = await getAuthorizedTrip(req, res, true);
         if (!trip) return;
-        // 計算新的天數
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        const newDayCount = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)) + 1;
-        
-        console.log(`原本天數: ${trip.days.length}, 新天數: ${newDayCount}`);
-        
+
+        const newDayCount = Math.ceil((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
+        const previousDayCount = Array.isArray(trip.days) ? trip.days.length : 0;
+
+        console.log(`原本天數: ${previousDayCount}, 新天數: ${newDayCount}`);
+
+        if (newDayCount < previousDayCount) {
+            const removedDays = trip.days.slice(newDayCount);
+            const removedLocations = removedDays.reduce(
+                (sum, day) => sum + (Array.isArray(day?.locations) ? day.locations.length : 0),
+                0
+            );
+            if (removedLocations > 0 && confirmTruncate !== true) {
+                return res.status(409).json({
+                    code: 'DATES_TRUNCATION_CONFIRMATION_REQUIRED',
+                    message: `縮短行程將刪除第 ${newDayCount + 1} 至 ${previousDayCount} 天共 ${removedLocations} 個既有景點，請確認後再執行`,
+                    removedDays: removedDays.length,
+                    removedLocations
+                });
+            }
+        }
+
         // 更新日期
         trip.startDate = startDate;
         trip.endDate = endDate;
-        
+
         // 調整天數陣列
-        if (newDayCount > trip.days.length) {
-            // 天數增加：補充新的空白天
-            for (let i = trip.days.length + 1; i <= newDayCount; i++) {
+        if (newDayCount > previousDayCount) {
+            for (let i = previousDayCount + 1; i <= newDayCount; i++) {
                 trip.days.push({ dayNumber: i, locations: [] });
             }
-            console.log(`✅ 新增了 ${newDayCount - trip.days.length} 天`);
-        } else if (newDayCount < trip.days.length) {
-            // 天數減少：保留前 N 天
+            console.log(`✅ 新增了 ${newDayCount - previousDayCount} 天`);
+        } else if (newDayCount < previousDayCount) {
             trip.days = trip.days.slice(0, newDayCount);
-            console.log(`✅ 移除了多餘的 ${trip.days.length - newDayCount} 天`);
+            console.log(`✅ 移除了多餘的 ${previousDayCount - newDayCount} 天`);
         } else {
             console.log(`✅ 天數不變，僅更新日期`);
         }
-        
+
         await trip.save();
-        
+
         console.log(`✅ 日期修改成功 - 新天數: ${trip.days.length}`);
-        res.json({ 
-            message: "日期更新成功", 
-            trip: trip 
+        res.json({
+            message: "日期更新成功",
+            trip
         });
-        
     } catch (error) {
         console.error("❌ 修改日期失敗:", error);
         res.status(500).json({ message: "修改日期失敗", error: error.message });
@@ -866,8 +1012,7 @@ app.delete('/api/trips/:id', authenticateToken, async (req, res) => {
 
 app.get('/api/notifications', authenticateToken, async (req, res) => {
     const proposals = await Proposal.find({ status: 'pending' });
-    const mine = [];
-    for (const proposal of proposals) if (await getProposalCreatorAccount(proposal) === req.user.account) mine.push(proposal);
+    const mine = proposals.filter(proposal => isProposalCreator(proposal, req.user));
     res.json(mine);
 });
 
@@ -920,11 +1065,31 @@ app.delete('/api/expenses/:id', authenticateToken, async (req, res) => {
         if (!exp) return res.status(404).json({ message: "找不到該支出" });
         const trip = await Trip.findById(exp.tripId);
         if (!trip) return res.status(404).json({ message: '找不到該行程' });
-        if (exp.payer !== req.user.account && !await isTripCreatorOrAdmin(trip, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
+        if (exp.payer !== req.user.account && !isTripCreatorOrAdmin(trip, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
         await Expense.findByIdAndDelete(req.params.id);
         res.json({ message: "已刪除" });
     } catch (e) { res.status(500).json({ message: "刪除失敗" }); }
 });
+
+function logAiProviderError(error, category, logger = console) {
+    const status = error?.providerStatus || null;
+    const code = error?.providerCode || null;
+    const payload = { category, status, code };
+    if (status === 429 || category === 'AI_RATE_LIMIT') {
+        const reason = category === 'AI_BILLING_ERROR' ? 'quota_exhausted' : 'rate_limited';
+        (logger.warn || logger.error)('AI provider rate limit (429):', { ...payload, reason });
+        return;
+    }
+    if (status === 401 || category === 'AI_AUTH_ERROR') {
+        logger.error('AI provider authentication failed (401):', { ...payload, reason: 'unauthorized_or_invalid_api_key' });
+        return;
+    }
+    if (status === 404 || category === 'AI_MODEL_ERROR') {
+        logger.error('AI provider resource or model not found (404):', { ...payload, reason: 'model_or_endpoint_not_found' });
+        return;
+    }
+    logger.error('AI provider error:', payload);
+}
 
 app.post('/api/trips/:id/ai', authenticateToken, async (req, res) => {
     try {
@@ -941,11 +1106,7 @@ app.post('/api/trips/:id/ai', authenticateToken, async (req, res) => {
     } catch (error) {
         const category = error.category || 'AI_PROVIDER_FAILURE';
         const response = aiProvider.AI_ERROR_RESPONSES[category] || aiProvider.AI_ERROR_RESPONSES.AI_PROVIDER_FAILURE;
-        console.error('AI provider error:', {
-            category,
-            status: error.providerStatus || null,
-            code: error.providerCode || null
-        });
+        logAiProviderError(error, category);
         res.status(response.status).json({ message: response.message, category });
     }
 });
@@ -954,8 +1115,33 @@ app.post('/api/trips/:id/ai', authenticateToken, async (req, res) => {
 app.get('/api/trips/:id/photos', authenticateToken, async (req, res) => {
     try {
         if (!await getAuthorizedTrip(req, res)) return;
-        const photos = await Photo.find({ tripId: req.params.id }).sort({ dayIndex: 1, order: 1 });
-        res.json(photos);
+        if ((req.query.page !== undefined && typeof req.query.page !== 'string') ||
+            (req.query.limit !== undefined && typeof req.query.limit !== 'string')) {
+            return res.status(400).json({ message: '分頁參數格式不正確' });
+        }
+        const parsedPage = parseInt(req.query.page, 10);
+        const parsedLimit = parseInt(req.query.limit, 10);
+        const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+        const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1
+            ? Math.min(parsedLimit, MAX_PHOTO_PAGE_LIMIT)
+            : DEFAULT_PHOTO_PAGE_LIMIT;
+
+        const [total, photos] = await Promise.all([
+            Photo.countDocuments({ tripId: req.params.id }),
+            Photo.find({ tripId: req.params.id })
+                .sort({ dayIndex: 1, order: 1, createdAt: 1, _id: 1 })
+                .skip((page - 1) * limit)
+                .limit(limit)
+        ]);
+        const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+        res.json({
+            items: photos,
+            page,
+            limit,
+            total,
+            totalPages,
+            hasMore: page * limit < total
+        });
     } catch (e) { res.status(500).send("讀取失敗"); }
 });
 
@@ -965,6 +1151,18 @@ app.post('/api/trips/:id/photos', authenticateToken, async (req, res) => {
         if (!trip) return;
         const { imageData, dayIndex, order } = req.body;
         if (!validImageData(imageData, 3 * 1024 * 1024) || !Number.isInteger(dayIndex) || dayIndex < 0 || dayIndex >= trip.days.length || (order !== undefined && (!Number.isInteger(order) || order < 0))) return res.status(400).json({ message: '照片資料不合法' });
+
+        const [tripPhotoCount, totalPhotoCount] = await Promise.all([
+            Photo.countDocuments({ tripId: req.params.id }),
+            Photo.countDocuments({})
+        ]);
+        if (tripPhotoCount >= MAX_TRIP_PHOTOS) {
+            return res.status(400).json({ message: `此行程相簿已達上限（最多 ${MAX_TRIP_PHOTOS} 張）` });
+        }
+        if (totalPhotoCount >= MAX_TOTAL_PHOTOS) {
+            return res.status(400).json({ message: `系統相簿總容量已達上限（最多 ${MAX_TOTAL_PHOTOS} 張）` });
+        }
+
         const newPhoto = new Photo({ tripId: req.params.id, imageData, dayIndex, order: order === undefined ? 999 : order, uploader: req.user.nickname || req.user.account, uploaderAccount: req.user.account });
         await newPhoto.save();
         res.status(201).json(newPhoto);
@@ -998,7 +1196,7 @@ app.delete('/api/photos/:id', authenticateToken, async (req, res) => {
         if (!photo) return res.status(404).json({ message: "找不到照片" });
         const trip = await Trip.findById(photo.tripId);
         if (!trip) return res.status(404).json({ message: '找不到該行程' });
-        if (photo.uploaderAccount !== req.user.account && !await isTripCreatorOrAdmin(trip, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
+        if (photo.uploaderAccount !== req.user.account && !isTripCreatorOrAdmin(trip, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
         await Photo.findByIdAndDelete(req.params.id);
         res.json({ message: "照片已刪除" });
     } catch (error) {
@@ -1081,8 +1279,25 @@ module.exports = {
     httpServer,
     User,
     License,
+    Trip,
+    Proposal,
+    Photo,
+    Expense,
+    aiProvider,
     migratePlaintextPasswords,
     authLimiters,
     createToken,
-    startServer
+    startServer,
+    generateLicenseKey,
+    buildTrustedOrigins,
+    isTripCreator,
+    isTripCreatorOrAdmin,
+    isProposalCreator,
+    logAiProviderError,
+    ALBUM_LIMITS: {
+        DEFAULT_PHOTO_PAGE_LIMIT,
+        MAX_PHOTO_PAGE_LIMIT,
+        MAX_TRIP_PHOTOS,
+        MAX_TOTAL_PHOTOS
+    }
 };

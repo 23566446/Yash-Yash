@@ -166,6 +166,10 @@ async function changeRole(id, newRole) {
         body: JSON.stringify({ targetUserId: id, newRole })
     });
     if (res.ok) { alert("權限更新成功！"); location.reload(); }
+    else {
+        const result = await res.json().catch(() => ({}));
+        alert(result.message || "權限更新失敗");
+    }
 }
 
 async function updateMyInfo() {
@@ -299,6 +303,10 @@ async function deleteUser(id) {
     if (!confirm("確定要永久移除此使用者嗎？")) return;
     const response = await apiFetch(`${API_URL}/api/admin/users/${id}`, { method: 'DELETE' });
     if (response.ok) { alert("已移除使用者"); loadAllUsers(true); }
+    else {
+        const result = await response.json().catch(() => ({}));
+        alert(result.message || "刪除使用者失敗");
+    }
 }
 
 // 在 initPage 內呼叫，載入目前的跑馬燈內容到輸入框
