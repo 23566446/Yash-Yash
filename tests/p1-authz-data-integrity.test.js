@@ -582,11 +582,16 @@ test('CORS removes hardcoded localhost:5500, adds env origins, sets security hea
         error: (msg, meta) => logged.push({ level: 'error', msg, meta })
     };
     logAiProviderError({ providerStatus: 429, providerCode: 'rate_limit_exceeded' }, 'AI_RATE_LIMIT', mockLogger);
+    logAiProviderError({ providerStatus: 429, providerCode: 'insufficient_quota' }, 'AI_BILLING_ERROR', mockLogger);
     logAiProviderError({ providerStatus: 401, providerCode: 'invalid_api_key' }, 'AI_AUTH_ERROR', mockLogger);
     logAiProviderError({ providerStatus: 404, providerCode: 'model_not_found' }, 'AI_MODEL_ERROR', mockLogger);
     assert.match(logged[0].msg, /429/);
-    assert.match(logged[1].msg, /401/);
-    assert.match(logged[2].msg, /404/);
+    assert.equal(logged[0].meta.reason, 'rate_limited');
+    assert.match(logged[1].msg, /429/);
+    assert.equal(logged[1].level, 'error');
+    assert.equal(logged[1].meta.reason, 'insufficient_quota');
+    assert.match(logged[2].msg, /401/);
+    assert.match(logged[3].msg, /404/);
 
     const consoleWarns = [];
     const consoleErrors = [];
@@ -594,8 +599,11 @@ test('CORS removes hardcoded localhost:5500, adds env origins, sets security hea
     t.mock.method(console, 'error', (msg, meta) => consoleErrors.push({ msg, meta }));
 
     let nextErr;
+    let configured = true;
+    t.mock.method(aiProvider, 'isConfigured', () => configured);
     t.mock.method(aiProvider, 'answerTripQuestion', async () => {
-        throw nextErr;
+        if (nextErr) throw nextErr;
+        return '模擬 Gemini 回答';
     });
 
     const token = createToken(user);
@@ -626,6 +634,18 @@ test('CORS removes hardcoded localhost:5500, adds env origins, sets security hea
             assert.equal(consoleWarns.length, 1);
             assert.match(consoleWarns[0].msg, /429/);
 
+            nextErr = new aiProvider.AIProviderError('AI_BILLING_ERROR', 429, 'insufficient_quota');
+            const aiQuota = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: { question: 'Day 1?' }
+            });
+            assert.equal(aiQuota.status, 503);
+            assert.equal(aiQuota.data.category, 'AI_BILLING_ERROR');
+            assert.equal(aiQuota.data.message, 'AI 額度不足，請聯絡管理員');
+            assert.match(consoleErrors[0].msg, /429/);
+            assert.equal(consoleErrors[0].meta.reason, 'insufficient_quota');
+
             nextErr = new aiProvider.AIProviderError('AI_AUTH_ERROR', 401, 'invalid_api_key');
             const ai401 = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
                 method: 'POST',
@@ -634,7 +654,7 @@ test('CORS removes hardcoded localhost:5500, adds env origins, sets security hea
             });
             assert.equal(ai401.status, 503);
             assert.equal(ai401.data.message, 'AI 服務設定需要檢查');
-            assert.match(consoleErrors[0].msg, /401/);
+            assert.match(consoleErrors[1].msg, /401/);
 
             nextErr = new aiProvider.AIProviderError('AI_MODEL_ERROR', 404, 'model_not_found');
             const ai404 = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
@@ -644,7 +664,39 @@ test('CORS removes hardcoded localhost:5500, adds env origins, sets security hea
             });
             assert.equal(ai404.status, 503);
             assert.equal(ai404.data.message, 'AI 模型設定需要檢查');
-            assert.match(consoleErrors[1].msg, /404/);
+            assert.match(consoleErrors[2].msg, /404/);
+
+            configured = false;
+            const aiMissingKey = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: { question: 'Day 1?' }
+            });
+            assert.equal(aiMissingKey.status, 503);
+            assert.equal(aiMissingKey.data.category, 'AI_NOT_CONFIGURED');
+            assert.equal(aiMissingKey.data.message, 'AI 助手尚未設定');
+
+            configured = true;
+            nextErr = null;
+            user.account = 'ai-rate-test-user';
+            trip.participants = ['alice', 'ai-rate-test-user'];
+            const rateLimitedToken = createToken(user);
+            for (let i = 0; i < 6; i += 1) {
+                const okRes = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${rateLimitedToken}` },
+                    body: { question: `Day ${i + 1}?` }
+                });
+                assert.equal(okRes.status, 200);
+                assert.equal(okRes.data.answer, '模擬 Gemini 回答');
+            }
+            const throttledRes = await requestJson(baseUrl, `/api/trips/${trip._id}/ai`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${rateLimitedToken}` },
+                body: { question: 'Day 7?' }
+            });
+            assert.equal(throttledRes.status, 429);
+            assert.equal(throttledRes.data.message, 'AI 請求過於頻繁，請稍後再試');
         });
     } finally {
         if (prevCorsEnv !== undefined) process.env.CORS_ORIGINS = prevCorsEnv;
