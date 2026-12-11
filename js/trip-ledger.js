@@ -164,7 +164,7 @@ function renderExpenses(expenses) {
         card.append(deleteButton, header, amountDisplay, footer);
         if (e.note) {
             const note = document.createElement('p');
-            note.style.cssText = 'font-size:0.8rem; margin-top:10px; color:#888; font-style:italic;';
+            note.style.cssText = 'font-size:0.8rem; margin-top:10px; color:#595959; font-style:italic;';
             note.textContent = `"${e.note}"`;
             card.appendChild(note);
         }
@@ -175,42 +175,14 @@ function renderExpenses(expenses) {
 
 // 核心分帳算法：誰該給誰錢
 function calculateBalances(expenses) {
-    const balancesByCurrency = new Map();
-    const normalizeCurrency = value => {
-        const currency = typeof value === 'string' ? value.trim().toUpperCase() : '';
-        return currency || 'UNKNOWN';
-    };
-    const getBalances = currency => {
-        if (!balancesByCurrency.has(currency)) {
-            const balances = new Map();
-            tripParticipants.forEach(acc => balances.set(acc, 0));
-            balancesByCurrency.set(currency, balances);
-        }
-        return balancesByCurrency.get(currency);
-    };
-
-    expenses.forEach(e => {
-        const amount = Number(e.amount);
-        const splitWith = Array.isArray(e.splitWith) ? e.splitWith : [];
-        if (!Number.isFinite(amount) || splitWith.length === 0) return;
-        const balances = getBalances(normalizeCurrency(e.currency));
-        const perPerson = amount / splitWith.length;
-
-        // 付款人先墊了全額，所以他應該「收回」除了自己那份以外的錢
-        balances.set(e.payer, (balances.get(e.payer) ?? 0) + amount);
-
-        // 每個參與分攤的人，都欠下這筆錢
-        splitWith.forEach(acc => {
-            balances.set(acc, (balances.get(acc) ?? 0) - perPerson);
-        });
-    });
+    const balancesByCurrency = window.YashYashSettlement.computeBalancesByCurrency(expenses, tripParticipants);
 
     const summary = document.getElementById('balance-summary');
     const heading = document.createElement('h3');
     heading.textContent = '結算總覽';
     const summaryList = document.createElement('div');
     summaryList.id = 'balance-list';
-    summaryList.style.cssText = 'font-size: 0.9rem; opacity: 0.9;';
+    summaryList.style.cssText = 'font-size: 0.9rem;';
     const currencyOrder = ['TWD', 'JPY', 'USD'];
     const currencies = [...balancesByCurrency.keys()].sort((a, b) => {
         const aOrder = currencyOrder.indexOf(a), bOrder = currencyOrder.indexOf(b);
@@ -229,14 +201,30 @@ function calculateBalances(expenses) {
             const currencyHeading = document.createElement('h4');
             currencyHeading.textContent = currency === 'UNKNOWN' ? '未指定幣別' : currency;
             summaryList.appendChild(currencyHeading);
+            const reconciled = window.YashYashSettlement.reconcileBalances(balancesByCurrency.get(currency));
             let hasBalance = false;
-            for (const [acc, balance] of balancesByCurrency.get(currency)) {
+            for (const [acc, balance] of reconciled.balances) {
                 const displayName = acc === currentUser.account ? '我' : acc;
                 const row = document.createElement('div');
                 const amount = document.createElement('span');
                 amount.style.fontWeight = 'bold';
-                if (balance > 0.1) { row.textContent = `${displayName}: 應收回 `; amount.style.color = '#fff'; amount.textContent = `${balance.toFixed(1)} ${currency === 'UNKNOWN' ? '未指定幣別' : currency}`; row.appendChild(amount); summaryList.appendChild(row); hasBalance = true; }
-                else if (balance < -0.1) { row.textContent = `${displayName}: 應支付 `; amount.style.color = '#ffcccc'; amount.textContent = `${Math.abs(balance).toFixed(1)} ${currency === 'UNKNOWN' ? '未指定幣別' : currency}`; row.appendChild(amount); summaryList.appendChild(row); hasBalance = true; }
+                if (balance > 0) {
+                    row.textContent = `${displayName}: 應收回 `;
+                    amount.className = 'balance-amount-receivable';
+                    amount.style.color = '#3A4726';
+                    amount.textContent = `${balance.toFixed(1)} ${currency === 'UNKNOWN' ? '未指定幣別' : currency}`;
+                    row.appendChild(amount);
+                    summaryList.appendChild(row);
+                    hasBalance = true;
+                } else if (balance < 0) {
+                    row.textContent = `${displayName}: 應支付 `;
+                    amount.className = 'balance-amount-payable';
+                    amount.style.color = '#8F1D1D';
+                    amount.textContent = `${Math.abs(balance).toFixed(1)} ${currency === 'UNKNOWN' ? '未指定幣別' : currency}`;
+                    row.appendChild(amount);
+                    summaryList.appendChild(row);
+                    hasBalance = true;
+                }
             }
             if (!hasBalance) { const balancedText = document.createElement('div'); balancedText.textContent = '目前帳目平整'; summaryList.appendChild(balancedText); }
         });

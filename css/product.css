@@ -48,10 +48,15 @@ body.auth-pending::after {
     border: 1px solid var(--border);
     border-radius: 999px;
     background: rgba(255,254,250,.96);
-    color: var(--text-secondary);
+    color: var(--text-primary);
     box-shadow: var(--shadow-sm);
     font-size: .9rem;
+    text-align: center;
+    max-width: min(90vw, 340px);
     animation: gentlePulse 1.4s ease-in-out infinite;
+}
+body.auth-pending[data-auth-status="waking"]::after {
+    content: '伺服器喚醒中，首次連線約需 30–45 秒，請稍候…';
 }
 .auth-connection-state { position: fixed; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(90vw, 420px); padding: 28px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-md); text-align: center; z-index: 5000; }
 .auth-connection-state h2 { margin: 0 0 8px; font-size: 1.25rem; }
@@ -94,6 +99,21 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .trip-card-footer { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); color: var(--text-secondary); font-size: .88rem; }
 .trip-hero .trip-status { margin: 8px 0; background: rgba(255,255,255,.2); color: white; }
 .trip-hero .trip-card-footer { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 17px; border: 0; border-radius: 999px; background: white; color: var(--brand-strong) !important; font-weight: 700; }
+.proposal-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+.proposal-title-wrap { min-width: 0; flex: 1; }
+.proposal-card-title { display: block; font-size: 1.1rem; color: var(--text-primary); overflow-wrap: anywhere; }
+.proposal-destination { margin-top: 4px; font-size: .85rem; color: var(--text-secondary); }
+.proposal-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.proposal-header-btn { min-height: 36px; padding: 6px 10px; font-size: .78rem; }
+.proposal-delete-btn { color: var(--danger); border-color: rgba(169,77,77,.45); }
+.proposal-expired { opacity: .88; background: var(--surface-subtle); }
+.proposal-expired-badge { background: #e3ded2; color: #2B2B2B; }
+.proposal-expired-btn { color: #595959; background: #e9e6dc; cursor: not-allowed; }
+.expired-proposals-container { width: min(100%, var(--content-wide)); margin: 0 auto 24px; }
+.expired-proposals-section { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); padding: 12px 16px; }
+.expired-proposals-summary { cursor: pointer; font-weight: 650; color: var(--text-primary); min-height: 36px; display: flex; align-items: center; }
+.expired-proposals-board { margin: 14px 0 0; }
+.home-page #announcement-board { padding-bottom: 96px; }
 .fab { width: auto; min-width: 60px; padding: 0 20px; gap: 8px; border-radius: 999px; bottom: max(24px, env(safe-area-inset-bottom)); }
 .fab-label { font-size: .9rem; font-weight: 700; }
 
@@ -265,12 +285,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 #scroll-to-bottom { border: 0; background: var(--brand-strong) !important; color: white; box-shadow: var(--shadow-md); }
 
 .ledger-container { max-width: 1100px; padding: 28px 20px 110px; }
-.summary-card { background: var(--surface); color: var(--text-primary); border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
-.summary-card h3 { border-color: var(--border); color: var(--brand-strong); }
+.summary-card { background: linear-gradient(135deg, var(--brand-strong, #55643a), #4c5a33); color: #FFFFFF; border: 1px solid var(--brand-strong, #55643a); box-shadow: var(--shadow-sm); }
+.summary-card h3 { border-color: rgba(255,255,255,.28); color: #FFFFFF; }
+.summary-card h4 { color: #FFFFFF; margin: 14px 0 8px; }
 #balance-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
-#balance-list h4 { grid-column: 1 / -1; margin: 12px 0 0; color: var(--brand); }
-#balance-list div { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; background: var(--surface-subtle); }
-.summary-card section { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
+#balance-list h4 { grid-column: 1 / -1; margin: 12px 0 0; color: #FFFFFF; }
+#balance-list div { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; background: var(--surface-subtle); color: #2B2B2B; }
+.balance-amount-receivable { color: #3A4726; }
+.balance-amount-payable { color: #8F1D1D; }
+.summary-card section { margin-top: 24px; padding-top: 20px; border-top: 1px solid rgba(255,255,255,.28); color: #FFFFFF; }
 .ledger-section-title { margin: 28px 0 14px; }
 #expense-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .expense-card { margin: 0; }
@@ -311,6 +334,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (max-width: 767px) {
     body { padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
     .main-content { padding: 22px 16px 110px; }
+    .home-page .main-content { padding-bottom: max(168px, calc(168px + env(safe-area-inset-bottom))); }
+    .home-page #announcement-board { padding-bottom: 96px; }
     .board, .past-trips-page .board { grid-template-columns: 1fr; gap: 14px; }
     .trip-hero { min-height: 190px; }
     .fab { bottom: calc(92px + env(safe-area-inset-bottom)); right: 16px; width: 56px; padding: 0; }

@@ -1,6 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { sortUpcomingTrips, localDateKey, daysUntilDate, tripDayLabel } = require('../js/trip-order');
+const {
+    sortUpcomingTrips,
+    localDateKey,
+    taiwanDateKey,
+    daysUntilDate,
+    tripDayLabel,
+    isProposalExpired,
+    getProposalDisplayStatus,
+    partitionProposals
+} = require('../js/trip-order');
 
 test('planner day labels preserve calendar dates and weekdays across boundaries', () => {
     assert.equal(tripDayLabel('2026-09-26', 0), '9月26日 星期六');
@@ -51,4 +60,27 @@ test('ended trips are excluded without mutating the input', () => {
     ];
     assert.deepEqual(sortUpcomingTrips(trips, '2026-09-26').map(t => t._id), ['future']);
     assert.deepEqual(trips.map(t => t._id), ['future', 'ended']);
+});
+
+test('taiwanDateKey uses UTC+8 regardless of local timezone', () => {
+    assert.equal(taiwanDateKey(new Date('2026-12-10T15:59:59Z')), '2026-12-10');
+    assert.equal(taiwanDateKey(new Date('2026-12-10T16:00:00Z')), '2026-12-11');
+});
+
+test('expired proposals leave active list and never show pending status', () => {
+    const todayTaiwan = '2026-12-10';
+    const proposals = [
+        { _id: 'expired-pending', start: '2026-12-01', end: '2026-12-09', status: 'pending' },
+        { _id: 'ending-today', start: '2026-12-08', end: '2026-12-10', status: 'pending' },
+        { _id: 'future-voting', start: '2026-12-15', end: '2026-12-18', status: 'voting' }
+    ];
+    assert.equal(isProposalExpired(proposals[0], todayTaiwan), true);
+    assert.equal(isProposalExpired(proposals[1], todayTaiwan), false);
+    assert.equal(getProposalDisplayStatus(proposals[0], todayTaiwan), 'expired');
+    assert.equal(getProposalDisplayStatus(proposals[1], todayTaiwan), 'pending');
+    assert.equal(getProposalDisplayStatus(proposals[2], todayTaiwan), 'voting');
+
+    const { active, expired } = partitionProposals(proposals, todayTaiwan);
+    assert.deepEqual(active.map(p => p._id), ['ending-today', 'future-voting']);
+    assert.deepEqual(expired.map(p => p._id), ['expired-pending']);
 });

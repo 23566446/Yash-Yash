@@ -224,7 +224,8 @@ async function checkNotifications() {
             const confirmButton = document.createElement('button');
             confirmButton.className = 'btn-primary';
             confirmButton.textContent = '確認建立';
-            confirmButton.addEventListener('click', () => handleTripDecision(p._id, 'confirm'));
+            const suggestedTitle = (p.title && p.title.trim()) || (p.destination && p.destination.trim() ? `${p.destination.trim()} ${p.start}` : '我們的旅行');
+            confirmButton.addEventListener('click', () => handleTripDecision(p._id, 'confirm', suggestedTitle, p.destination || ''));
 
             const cancelButton = document.createElement('button');
             cancelButton.className = 'btn-text';
@@ -261,16 +262,16 @@ async function initializeNotificationRealtime() {
     try { await window.YashYashRealtime.connect(); } catch (error) { /* Existing REST notifications remain available */ }
 }
 
-async function handleTripDecision(id, action) {
+async function handleTripDecision(id, action, defaultTitle = "我們的旅行", destination = "") {
     let title = "";
     if (action === 'confirm') {
-        title = prompt("請輸入旅行名稱：", "我們的旅行");
+        title = prompt("請輸入旅行名稱：", defaultTitle);
         if (!title) return;
     }
     const response = await apiFetch(`${API_URL}/api/trips/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ proposalId: id, action, title })
+        body: JSON.stringify({ proposalId: id, action, title, destination })
     });
     const result = await response.json().catch(() => ({}));
     if (response.ok) {
@@ -279,7 +280,7 @@ async function handleTripDecision(id, action) {
     } else {
         const message = typeof result.message === 'string' ? result.message : '伺服器錯誤';
         alert("建立失敗：" + message);
-        if (message.includes("名稱")) handleTripDecision(id, action);
+        if (message.includes("名稱")) handleTripDecision(id, action, defaultTitle, destination);
     }
 }
 

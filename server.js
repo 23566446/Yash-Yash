@@ -184,6 +184,8 @@ const Proposal = mongoose.model('Proposal', new mongoose.Schema({
     creator: String,
     creatorId: String,
     creatorAccount: String,
+    title: { type: String, default: '' },
+    destination: { type: String, default: '' },
     start: String,
     end: String,
     min: Number,
@@ -193,6 +195,7 @@ const Proposal = mongoose.model('Proposal', new mongoose.Schema({
 
 const Trip = mongoose.model('Trip', new mongoose.Schema({
     title: String,
+    destination: { type: String, default: '' },
     startDate: String,
     endDate: String,
     participants: [String],
@@ -205,6 +208,15 @@ const Trip = mongoose.model('Trip', new mongoose.Schema({
     }],
     chatMessages: Array
 }));
+
+function resolveTripTitle(title, destination, startDate) {
+    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    if (cleanTitle) return cleanTitle;
+    const cleanDestination = typeof destination === 'string' ? destination.trim() : '';
+    if (!cleanDestination) return '';
+    const cleanStart = typeof startDate === 'string' ? startDate.trim() : '';
+    return cleanStart ? `${cleanDestination} ${cleanStart}` : cleanDestination;
+}
 
 const License = mongoose.model('License', new mongoose.Schema({
     key: { type: String, required: true, unique: true },
@@ -511,10 +523,10 @@ app.get('/api/home-bootstrap', authenticateToken, async (req, res) => {
     try {
         const [marquee, rawProposals, trips] = await Promise.all([
             Setting.findOne({ key: 'marquee' }, { value: 1, _id: 0 }).lean(),
-            Proposal.find({}, { creator: 1, creatorId: 1, creatorAccount: 1, start: 1, end: 1, min: 1, votes: 1, status: 1 }).lean(),
+            Proposal.find({}, { creator: 1, creatorId: 1, creatorAccount: 1, title: 1, destination: 1, start: 1, end: 1, min: 1, votes: 1, status: 1 }).lean(),
             Trip.find(
                 { participants: req.user.account },
-                { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
+                { title: 1, destination: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
             ).lean()
         ]);
 
@@ -628,7 +640,16 @@ app.get('/api/proposals', authenticateToken, async (req, res) => {
 });
 app.post('/api/proposals', authenticateToken, async (req, res) => {
     if (!req.body.start || !req.body.end || Number.isNaN(Date.parse(req.body.start)) || Number.isNaN(Date.parse(req.body.end)) || new Date(req.body.end) < new Date(req.body.start) || !Number.isInteger(req.body.min) || req.body.min < 1) return res.status(400).json({ message: "提案資料不合法" });
+    if (req.body.title !== undefined && req.body.title !== null && typeof req.body.title !== 'string') return res.status(400).json({ message: '行程標題不合法' });
+    if (req.body.destination !== undefined && req.body.destination !== null && typeof req.body.destination !== 'string') return res.status(400).json({ message: '目的地不合法' });
+    const destination = typeof req.body.destination === 'string' ? req.body.destination.trim() : '';
+    const rawTitle = typeof req.body.title === 'string' ? req.body.title.trim() : '';
+    if (rawTitle.length > 100 || destination.length > 100) return res.status(400).json({ message: '行程標題或目的地不可超過 100 字' });
+    const resolvedTitle = resolveTripTitle(rawTitle, destination, req.body.start);
+    if (resolvedTitle.length > 100) return res.status(400).json({ message: '行程標題不可超過 100 字' });
     const newP = new Proposal({
+        title: resolvedTitle,
+        destination,
         start: req.body.start,
         end: req.body.end,
         min: req.body.min,
@@ -705,16 +726,25 @@ app.post('/api/proposals/vote', authenticateToken, async (req, res) => {
 
 app.post('/api/trips/confirm', authenticateToken, async (req, res) => {
     try {
-        const { proposalId, action, title } = req.body;
+        const { proposalId, action, title, destination } = req.body;
         const prop = await Proposal.findById(proposalId);
         if (!prop) return res.status(404).json({ message: "找不到提案" });
         if (req.user.role !== 'admin' && !isProposalCreator(prop, req.user)) return res.status(403).json({ message: '你沒有權限存取這個內容' });
 
         if (action === 'confirm') {
-            if (typeof title !== 'string' || !title.trim() || title.length > 100) return res.status(400).json({ message: '行程名稱不合法' });
+            if (title !== undefined && title !== null && typeof title !== 'string') return res.status(400).json({ message: '行程名稱不合法' });
+            if (destination !== undefined && destination !== null && typeof destination !== 'string') return res.status(400).json({ message: '目的地不合法' });
+            const resolvedDestination = (typeof destination === 'string' ? destination.trim() : '') || (typeof prop.destination === 'string' ? prop.destination.trim() : '');
+            if (resolvedDestination.length > 100) return res.status(400).json({ message: '目的地不可超過 100 字' });
+            const resolvedTitle = resolveTripTitle(
+                (typeof title === 'string' && title.trim()) ? title : prop.title,
+                resolvedDestination,
+                prop.start
+            );
+            if (!resolvedTitle || resolvedTitle.length > 100) return res.status(400).json({ message: '行程名稱不合法' });
             const today = new Date().toISOString().split('T')[0];
-            const exist = await Trip.findOne({ title, endDate: { $gte: today } });
-            if (exist) return res.status(400).json({ message: `名稱「${title}」已被使用，請換一個名字。` });
+            const exist = await Trip.findOne({ title: resolvedTitle, endDate: { $gte: today } });
+            if (exist) return res.status(400).json({ message: `名稱「${resolvedTitle}」已被使用，請換一個名字。` });
 
             const start = new Date(prop.start);
             const end = new Date(prop.end);
@@ -729,7 +759,8 @@ app.post('/api/trips/confirm', authenticateToken, async (req, res) => {
             if (!resolvedCreatorId) resolvedCreatorId = req.user._id.toString();
 
             const t = new Trip({
-                title,
+                title: resolvedTitle,
+                destination: resolvedDestination,
                 startDate: prop.start,
                 endDate: prop.end,
                 participants: prop.votes,
@@ -749,7 +780,7 @@ app.get('/api/my-trips', authenticateToken, async (req, res) => {
     try {
         const trips = await Trip.find(
             { participants: req.user.account },
-            { title: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
+            { title: 1, destination: 1, startDate: 1, endDate: 1, participants: 1, creator: 1, creatorId: 1, creatorAccount: 1 }
         ).lean();
         res.json(trips);
     } catch (e) { res.status(500).send("讀取失敗"); }
@@ -1220,6 +1251,22 @@ app.put('/api/settings/marquee', authenticateToken, requireAdmin, async (req, re
     } catch (error) { res.status(500).json({ message: '跑馬燈更新失敗' }); }
 });
 
+// Express 全域錯誤處理中介層
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400 && 'body' in err)) {
+        return res.status(400).json({ message: '請求 JSON 格式不正確' });
+    }
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+        return res.status(413).json({ message: '請求內容過大' });
+    }
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : (Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500);
+    console.error('❌ 未捕捉的伺服器錯誤:', err?.message || err);
+    res.status(status).json({ message: status >= 500 ? '伺服器發生錯誤，請稍後再試' : (err?.message || '請求失敗') });
+});
+
 const PORT = process.env.PORT || 3000;
 io.use(async (socket, next) => {
     try {
@@ -1253,7 +1300,10 @@ io.on('connection', socket => {
 });
 
 async function startServer() {
-    await mongoose.connect(MONGO_URI);
+    await mongoose.connect(MONGO_URI).catch((err) => {
+        console.error('❌ MongoDB 連線失敗:', err?.message || err);
+        throw err;
+    });
     console.log("✅ 成功連上 MongoDB!");
     const migratedCount = await migratePlaintextPasswords(User);
     if (migratedCount > 0) {
@@ -1293,6 +1343,7 @@ module.exports = {
     isTripCreator,
     isTripCreatorOrAdmin,
     isProposalCreator,
+    resolveTripTitle,
     logAiProviderError,
     ALBUM_LIMITS: {
         DEFAULT_PHOTO_PAGE_LIMIT,

@@ -14,17 +14,23 @@ function wait(milliseconds) {
     return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
 
+const COLD_START_HINT = '伺服器喚醒中，首次連線約需 30–45 秒，請稍候…';
+const SLOW_HINT_DELAY_MS = 2000;
+
 async function wakeBackend() {
     if (readinessRequest) return readinessRequest;
 
     const loginButton = document.getElementById('login-btn');
     if (loginButton) loginButton.disabled = true;
     updateServerStatus('正在連線伺服器…');
+    const slowHintTimer = setTimeout(() => {
+        if (!backendReady) updateServerStatus(COLD_START_HINT);
+    }, SLOW_HINT_DELAY_MS);
 
     readinessRequest = (async () => {
         for (let attempt = 0; attempt < HEALTH_RETRY_DELAYS.length; attempt += 1) {
             if (attempt > 0) {
-                updateServerStatus('正在啟動伺服器…');
+                updateServerStatus(COLD_START_HINT);
                 await wait(HEALTH_RETRY_DELAYS[attempt]);
             }
 
@@ -52,6 +58,7 @@ async function wakeBackend() {
     try {
         return await readinessRequest;
     } finally {
+        clearTimeout(slowHintTimer);
         readinessRequest = null;
     }
 }
@@ -107,6 +114,10 @@ async function login() {
 
     if (!backendReady && !await wakeBackend()) return;
 
+    const loginButton = document.getElementById('login-btn');
+    if (loginButton) loginButton.disabled = true;
+    const slowLoginTimer = setTimeout(() => updateServerStatus(COLD_START_HINT), SLOW_HINT_DELAY_MS);
+
     try {
         const response = await fetch(`${API_URL}/api/login`, {
             method: 'POST',
@@ -125,6 +136,9 @@ async function login() {
         }
     } catch (err) {
         alert("伺服器連線失敗");
+    } finally {
+        clearTimeout(slowLoginTimer);
+        if (loginButton) loginButton.disabled = false;
     }
 }
 

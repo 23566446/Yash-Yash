@@ -12,9 +12,9 @@
     <link rel="manifest" href="manifest.json">
     <style>
         .ledger-container { max-width: 600px; margin: 0 auto; padding: 20px; }
-        .summary-card { background: var(--accent-color); color: white; padding: 20px; border-radius: var(--border-radius); margin-bottom: 20px; }
+        .summary-card { background: var(--brand-strong, #55643a); color: #FFFFFF; padding: 20px; border-radius: var(--border-radius); margin-bottom: 20px; }
         .expense-card { position: relative; border-left: 5px solid var(--clay); padding: 15px; margin-bottom: 15px; background: #fff; }
-        .category-tag { font-size: 0.7rem; background: #eee; padding: 2px 8px; border-radius: 10px; color: #666; }
+        .category-tag { font-size: 0.7rem; background: #ebe8de; padding: 2px 8px; border-radius: 10px; color: #2B2B2B; }
         .amount-text { font-weight: bold; color: var(--text-color); font-size: 1.2rem; }
         
         /* 彈出層樣式 */
@@ -37,7 +37,7 @@
         <!-- 結算總覽 -->
         <section class="summary-card" id="balance-summary">
             <h3>結算總覽 (待計算)</h3>
-            <div id="balance-list" style="font-size: 0.9rem; opacity: 0.9;"></div>
+            <div id="balance-list" style="font-size: 0.9rem;"></div>
         </section>
 
         <!-- 支出清單 -->
