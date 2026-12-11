@@ -2,13 +2,26 @@
     const token = localStorage.getItem('yashyash_token');
     const sessionPath = document.body?.dataset?.sessionEndpoint || '/api/session';
     let bootstrapData = null;
+    let isLoggingOut = false;
     let resolveReady;
     const ready = new Promise(resolve => { resolveReady = resolve; });
 
     function clearAuthAndRedirect() {
+        if (isLoggingOut) return;
+        isLoggingOut = true;
+        window.YashYashRealtime?.disconnect?.();
         localStorage.removeItem('yashyash_token');
         localStorage.removeItem('yashyash_user');
         window.location.replace('login.html');
+    }
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('storage', event => {
+            if (isLoggingOut) return;
+            if ((event.key === 'yashyash_token' && !event.newValue) || event.key === null) {
+                clearAuthAndRedirect();
+            }
+        });
     }
 
     function showConnectionState() {

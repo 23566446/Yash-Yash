@@ -76,6 +76,17 @@
     <!-- 浮動新增按鈕 -->
     <button class="fab" onclick="location.href='create-trip.html'" aria-label="發起新提案"><span aria-hidden="true">＋</span><span class="fab-label">發起旅行</span></button>
 
+    <div id="logout-confirm-modal" class="confirm-modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="logout-confirm-title">
+        <div class="confirm-modal wabi-card">
+            <h2 id="logout-confirm-title">確定要登出嗎？</h2>
+            <p class="confirm-modal-desc">登出後需重新輸入帳號密碼登入此裝置。</p>
+            <div class="confirm-modal-actions">
+                <button id="logout-cancel-btn" type="button" class="secondary-button">取消</button>
+                <button id="logout-confirm-btn" type="button" class="btn-primary danger-button">確定登出</button>
+            </div>
+        </div>
+    </div>
+
     <script src="js/config.js"></script>
     <script src="js/pwa.js"></script>
     <script src="js/api.js"></script>
